@@ -277,7 +277,7 @@ function TrackerRow({
           <span className="tags">
             {c.controlledByViewer && <span className="tag you">You</span>}
             {c.isCurrent && <span className="tag turn">{c.controlledByViewer ? 'Your turn' : 'Turn'}</span>}
-            {c.hidden && <span className="tag">Hidden</span>}
+            {c.hidden && <span className="tag">{dm ? 'Hidden' : 'Hidden from the party'}</span>}
             {c.defeated && <span className="tag">Defeated</span>}
             <DndBeyondLink url={dndBeyondUrl} className="row-ddb">
               <span className="wide-only">D&amp;D Beyond</span>

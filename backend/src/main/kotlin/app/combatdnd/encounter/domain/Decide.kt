@@ -123,6 +123,7 @@ fun decide(state: EncounterState, cmd: Command, actor: Actor): Decision {
                 c == null -> invalid("Unknown combatant.")
                 !isDm && !actor.controls(c) -> forbidden(DM_ONLY)
                 !isDm && !onlyHp -> forbidden("You can change your own HP. Ask the DM for anything else.")
+                !isDm && c.side == Side.NPC && !c.statsVisible && !c.playerSeesStats -> forbidden("The DM keeps this NPC's HP to themselves.")
                 cmd.name != null && cmd.name.isBlank() -> invalid("Give it a name.")
                 maxHp <= 0 -> invalid("Max HP must be above 0.")
                 cmd.hp != null && cmd.hp !in 0..maxHp -> invalid("HP must be between 0 and $maxHp.")

@@ -70,7 +70,8 @@ data class AttackView(
 
 fun viewFor(state: EncounterState, viewer: Actor): EncounterView {
     val isDm = viewer == Actor.Dm
-    fun visible(id: CombatantId) = state.combatants[id]?.let { isDm || !it.hidden } ?: false
+    // Hidden combatants stay hidden from players, except from the player who plays one (an NPC waiting to appear).
+    fun visible(id: CombatantId) = state.combatants[id]?.let { isDm || !it.hidden || viewer.controls(it) } ?: false
 
     fun attackView(a: AttackEntry) = AttackView(
         a.id, a.round, a.attackerId, a.targetId,
@@ -85,7 +86,8 @@ fun viewFor(state: EncounterState, viewer: Actor): EncounterView {
         .map(state::combatant)
         .filter { visible(it.id) }
         .map { c ->
-            val seesStats = isDm || c.side == Side.PARTY || (c.side == Side.NPC && c.statsVisible)
+            val seesStats = isDm || c.side == Side.PARTY ||
+                (c.side == Side.NPC && (c.statsVisible || (c.playerSeesStats && viewer.controls(c))))
             CombatantView(
                 id = c.id,
                 name = c.name,

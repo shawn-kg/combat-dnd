@@ -47,6 +47,11 @@ data class Combatant(
     val defeated: Boolean = false,
     /** NPCs only: whether players see its AC and HP (party members' are always shown, enemies' never). */
     val statsVisible: Boolean = false,
+    /**
+     * NPCs only: whether the player who plays it sees its AC and HP, separately from everyone else.
+     * Defaults to false so events saved before this existed still load and reveal nothing.
+     */
+    val playerSeesStats: Boolean = false,
 )
 
 /** One logged attack. `applied` is the HP actually removed (damage is capped at the target's HP). */

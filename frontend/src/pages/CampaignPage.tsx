@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import type { CampaignView, CharacterDto, EncounterSummary, NpcDto, TemplateDto } from '../api/campaign'
+import type { CampaignView, CharacterDto, EncounterSummary, NpcDto, PlayerNpcDto, SeatKind, TemplateDto } from '../api/campaign'
 import type { EncounterStatus } from '../api/types'
 import { api, ApiError } from '../api/client'
 import { DndBeyondField, DndBeyondLink } from '../combat/DndBeyond'
@@ -305,10 +305,19 @@ function Players({ c }: { c: CampaignView }) {
   const [removing, setRemoving] = useState<string | null>(null)
   const approve = useCampaignAction(c.id, (id: string) => api('POST', `/campaigns/${c.id}/players/${id}/approve`))
   const remove = useCampaignAction(c.id, (id: string) => api('POST', `/campaigns/${c.id}/players/${id}/remove`))
+  const decide = useCampaignAction(c.id, ({ id, verdict }: { id: string; verdict: 'approve' | 'deny' }) =>
+    api('POST', `/campaigns/${c.id}/switch-requests/${id}/${verdict}`),
+  )
   const pending = c.players.filter((p) => p.status === 'PENDING')
   const approved = c.players.filter((p) => p.status === 'APPROVED')
-  const characterName = (id: string | null) => c.characters.find((ch) => ch.id === id)?.name
-  const error = approve.error ?? remove.error
+  const plays = (p: (typeof c.players)[number]) => {
+    const ch = c.characters.find((x) => x.id === p.characterId)
+    if (ch) return `plays ${ch.name}`
+    const npc = c.npcs.find((x) => x.id === p.npcId)
+    if (npc) return `plays ${npc.name} (NPC)`
+    return 'hasn’t picked anyone yet'
+  }
+  const error = approve.error ?? remove.error ?? decide.error
 
   return (
     <section className="card">
@@ -331,17 +340,39 @@ function Players({ c }: { c: CampaignView }) {
           ))}
         </div>
       )}
+      {c.switchRequests.length > 0 && (
+        <div className="list">
+          {c.switchRequests.map((r) => (
+            <div key={r.id} className="list-row waiting">
+              <span>
+                <b>{r.playerName}</b>{' '}
+                <span className="muted small">
+                  wants to switch to {r.targetName}
+                  {r.kind === 'NPC' ? ' (NPC)' : ''}. From the next fight.
+                </span>
+              </span>
+              <span className="spacer" />
+              <button className="btn small primary" disabled={decide.isPending} onClick={() => decide.mutate({ id: r.id, verdict: 'approve' })}>
+                Approve
+              </button>
+              <button className="btn small danger" disabled={decide.isPending} onClick={() => decide.mutate({ id: r.id, verdict: 'deny' })}>
+                Deny
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {approved.length === 0 && pending.length === 0 && <p className="muted small">Nobody has joined yet. Send them the link above.</p>}
       <div className="list">
         {approved.map((p) => (
           <div key={p.id} className="list-row">
             <span>
-              <b>{p.name}</b> <span className="muted small">{characterName(p.characterId) ?? 'hasn’t chosen a character yet'}</span>
+              <b>{p.name}</b> <span className="muted small">{plays(p)}</span>
             </span>
             <span className="spacer" />
             {removing === p.id ? (
               <>
-                <span className="small">Remove {p.name}? Their character becomes unclaimed.</span>
+                <span className="small">Remove {p.name}? Whoever they play becomes free.</span>
                 <button
                   className="btn small danger"
                   onClick={() => {
@@ -520,16 +551,28 @@ function Npcs({ c }: { c: CampaignView }) {
     id ? api('PUT', `/campaigns/${c.id}/npcs/${id}`, body) : api('POST', `/campaigns/${c.id}/npcs`, body),
   )
   const del = useCampaignAction(c.id, (id: string) => api('DELETE', `/campaigns/${c.id}/npcs/${id}`))
-  const error = save.error ?? del.error
-  const bodyOf = (n: NpcDto) => ({ name: n.name, ac: n.ac, maxHp: n.maxHp, hp: n.hp, portraitKey: n.portraitKey, statsVisible: n.statsVisible })
+  const unassign = useCampaignAction(c.id, (id: string) => api('POST', `/campaigns/${c.id}/npcs/${id}/unassign`))
+  const error = save.error ?? del.error ?? unassign.error
+  const bodyOf = (n: NpcDto) => ({
+    name: n.name,
+    ac: n.ac,
+    maxHp: n.maxHp,
+    hp: n.hp,
+    portraitKey: n.portraitKey,
+    statsVisible: n.statsVisible,
+    pickable: n.pickable,
+    playerSeesStats: n.playerSeesStats,
+  })
 
   function submit(id?: string) {
     const r = fromDraft(draft, !id, 'NPC')
     if ('error' in r) return setFormError(r.error)
     setFormError(null)
-    const portraitKey = id ? c.npcs.find((n) => n.id === id)?.portraitKey : undefined
+    // Editing keeps the settings the form doesn't show (portrait, who may pick it).
+    const existing = id ? c.npcs.find((n) => n.id === id) : undefined
+    const kept = existing ? { portraitKey: existing.portraitKey, pickable: existing.pickable, playerSeesStats: existing.playerSeesStats } : {}
     save.mutate(
-      { id, body: { ...r.body, portraitKey, statsVisible: showStats } },
+      { id, body: { ...r.body, ...kept, statsVisible: showStats } },
       {
         onSuccess: () => {
           setEditing(null)
@@ -557,7 +600,9 @@ function Npcs({ c }: { c: CampaignView }) {
       <h3>NPCs</h3>
       <p className="muted small">
         People who aren’t in the party and aren’t monsters: a guide, a rival, a hireling. You run them in fights, and their HP carries over
-        like a character’s. Players only see their AC and HP if you tick the box. Players don’t see this list.
+        like a character’s. Players only see their AC and HP if you tick the box. Players don’t see this list. To let a player play one
+        instead of their character (from the next fight), tick “Players can pick”; whoever plays it only sees its AC and HP if you tick
+        “Its player sees AC and HP”.
       </p>
       <div className="list">
         {c.npcs.map((n) =>
@@ -591,6 +636,30 @@ function Npcs({ c }: { c: CampaignView }) {
                 />{' '}
                 Players see AC and HP
               </label>
+              <label className="small" title="Players may choose to play this NPC instead of their character">
+                <input
+                  type="checkbox"
+                  checked={n.pickable}
+                  onChange={(e) => save.mutate({ id: n.id, body: { ...bodyOf(n), pickable: e.target.checked } })}
+                />{' '}
+                Players can pick
+              </label>
+              <label className="small" title="Whether the player who plays this NPC sees its AC and HP (the rest of the party goes by the box before)">
+                <input
+                  type="checkbox"
+                  checked={n.playerSeesStats}
+                  onChange={(e) => save.mutate({ id: n.id, body: { ...bodyOf(n), playerSeesStats: e.target.checked } })}
+                />{' '}
+                Its player sees AC and HP
+              </label>
+              {n.playerName && (
+                <span className="small">
+                  Played by <b>{n.playerName}</b>{' '}
+                  <button className="btn small" onClick={() => unassign.mutate(n.id)} title="Back to you; the player picks again">
+                    Unassign
+                  </button>
+                </span>
+              )}
               <span className="spacer" />
               {deleting === n.id ? (
                 <>
@@ -772,7 +841,8 @@ function PlayerView({ c }: { c: CampaignView }) {
     )
   }
   const mine = c.characters.find((ch) => ch.id === me.characterId)
-  if (!mine) return <ChooseCharacter c={c} />
+  const myNpc = c.playableNpcs.find((n) => n.mine)
+  if (!mine && !myNpc) return <ChooseCharacter c={c} />
   return (
     <>
       {c.encounters.map((e) => (
@@ -789,12 +859,13 @@ function PlayerView({ c }: { c: CampaignView }) {
           </div>
         </section>
       ))}
-      <MyCharacter c={c} ch={mine} />
+      {mine ? <MyCharacter c={c} ch={mine} /> : myNpc && <MyNpc c={c} npc={myNpc} />}
+      <SwitchCard c={c} />
       <section className="card">
         <h3>The party</h3>
         <div className="list">
           {c.characters
-            .filter((ch) => ch.id !== mine.id)
+            .filter((ch) => ch.id !== mine?.id)
             .map((ch) => (
               <div key={ch.id} className="list-row">
                 <Portrait c={ch} size="mini" />
@@ -813,18 +884,24 @@ function PlayerView({ c }: { c: CampaignView }) {
   )
 }
 
-function ChooseCharacter({ c }: { c: CampaignView }) {
-  const [picked, setPicked] = useState<string | null>(null)
-  const claim = useCampaignAction(c.id, (id: string) => api('POST', `/campaigns/${c.id}/characters/${id}/claim`))
-  const open = c.characters.filter((ch) => !ch.playerId)
+/** Free characters and the NPCs the DM lets players pick: the choices for a first pick or a switch. */
+function useChoices(c: CampaignView) {
+  return {
+    characters: c.characters.filter((ch) => !ch.playerId),
+    npcs: c.playableNpcs.filter((n) => !n.mine),
+  }
+}
+
+type Choice = { kind: SeatKind; id: string; name: string }
+
+/** The grid of characters and pickable NPCs. NPCs never show their stats here. */
+function PickGrid({ c, picked, onPick }: { c: CampaignView; picked: Choice | null; onPick: (p: Choice) => void }) {
+  const { characters, npcs } = useChoices(c)
   return (
-    <section className="card">
-      <h3>Choose your character</h3>
-      <p className="muted small">You choose once. After that, only the DM can change it.</p>
-      {open.length === 0 && <p className="muted">The DM hasn’t made a character for you yet. This page updates by itself.</p>}
+    <>
       <div className="pick-grid">
-        {open.map((ch) => (
-          <button key={ch.id} className="pick" aria-pressed={picked === ch.id} onClick={() => setPicked(ch.id)}>
+        {characters.map((ch) => (
+          <button key={ch.id} className="pick" aria-pressed={picked?.id === ch.id} onClick={() => onPick({ kind: 'CHARACTER', id: ch.id, name: ch.name })}>
             <Portrait c={ch} />
             <b>{ch.name}</b>
             <span className="muted small num">
@@ -833,15 +910,147 @@ function ChooseCharacter({ c }: { c: CampaignView }) {
           </button>
         ))}
       </div>
+      {npcs.length > 0 && (
+        <>
+          <h4 className="small muted">NPCs the DM lets you play</h4>
+          <div className="pick-grid">
+            {npcs.map((n) => (
+              <button key={n.id} className="pick" aria-pressed={picked?.id === n.id} onClick={() => onPick({ kind: 'NPC', id: n.id, name: n.name })}>
+                <Portrait c={n} />
+                <b>{n.name}</b>
+                <span className="tag">NPC</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </>
+  )
+}
+
+function ChooseCharacter({ c }: { c: CampaignView }) {
+  const [picked, setPicked] = useState<Choice | null>(null)
+  const claim = useCampaignAction(c.id, (p: Choice) =>
+    api('POST', `/campaigns/${c.id}/${p.kind === 'NPC' ? 'npcs' : 'characters'}/${p.id}/claim`),
+  )
+  const { characters, npcs } = useChoices(c)
+  return (
+    <section className="card">
+      <h3>Choose your character</h3>
+      <p className="muted small">Pick who you play. To change later, you ask the DM.</p>
+      {characters.length === 0 && npcs.length === 0 && (
+        <p className="muted">The DM hasn’t made a character for you yet. This page updates by itself.</p>
+      )}
+      <PickGrid c={c} picked={picked} onPick={setPicked} />
       {picked && (
         <div className="lrow">
           <span className="spacer" />
           <button className="btn primary" disabled={claim.isPending} onClick={() => claim.mutate(picked)}>
-            I’m {c.characters.find((ch) => ch.id === picked)?.name}
+            I’m {picked.name}
           </button>
         </div>
       )}
       {claim.error && <div className="err">{(claim.error as ApiError).message}</div>}
+    </section>
+  )
+}
+
+/** Ask the DM to play someone else, or see (and take back) the request already waiting. */
+function SwitchCard({ c }: { c: CampaignView }) {
+  const [open, setOpen] = useState(false)
+  const [picked, setPicked] = useState<Choice | null>(null)
+  const ask = useCampaignAction(c.id, (p: Choice) => api('POST', `/campaigns/${c.id}/switch-request`, { kind: p.kind, targetId: p.id }))
+  const cancel = useCampaignAction(c.id, () => api('DELETE', `/campaigns/${c.id}/switch-request`))
+  const waiting = c.switchRequests[0]
+  const { characters, npcs } = useChoices(c)
+  const error = ask.error ?? cancel.error
+
+  if (waiting) {
+    return (
+      <section className="card">
+        <div className="lrow">
+          <span>
+            Waiting for the DM to let you switch to <b>{waiting.targetName}</b>. It applies from the next fight.
+          </span>
+          <span className="spacer" />
+          <button className="btn small" disabled={cancel.isPending} onClick={() => cancel.mutate(undefined)}>
+            Take it back
+          </button>
+        </div>
+        {error && <div className="err">{(error as ApiError).message}</div>}
+      </section>
+    )
+  }
+  if (!open) {
+    if (characters.length === 0 && npcs.length === 0) return null
+    return (
+      <div className="lrow">
+        <span className="spacer" />
+        <button className="btn small" onClick={() => setOpen(true)}>
+          Switch…
+        </button>
+      </div>
+    )
+  }
+  return (
+    <section className="card">
+      <h3>Switch to someone else</h3>
+      <p className="muted small">The DM approves it. A fight that’s already going keeps who you are now; the switch shows from the next one.</p>
+      <PickGrid c={c} picked={picked} onPick={setPicked} />
+      <div className="lrow">
+        <span className="spacer" />
+        <button className="btn" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+        <button
+          className="btn primary"
+          disabled={!picked || ask.isPending}
+          onClick={() => picked && ask.mutate(picked, { onSuccess: () => setOpen(false) })}
+        >
+          {picked ? `Ask to play ${picked.name}` : 'Pick someone'}
+        </button>
+      </div>
+      {error && <div className="err">{(error as ApiError).message}</div>}
+    </section>
+  )
+}
+
+/** The NPC a player plays. AC and HP only when the DM lets its player see them; then they can set its HP like a character's. */
+function MyNpc({ c, npc }: { c: CampaignView; npc: PlayerNpcDto }) {
+  const [text, setText] = useState('')
+  const setHp = useCampaignAction(c.id, (hp: number) => api('PATCH', `/campaigns/${c.id}/npcs/${npc.id}/hp`, { hp }))
+  const known = npc.hp !== null && npc.maxHp !== null
+  return (
+    <section className="card mine">
+      <div className="mine-row">
+        <Portrait c={npc} />
+        <div className="grow">
+          <div className="name-lg">
+            {npc.name} <span className="tag">NPC</span> <span className="tag you">You</span>
+          </div>
+          <div className="muted small">
+            {known ? `AC ${npc.ac} · set by the DM` : 'The DM keeps this NPC’s AC and HP to themselves. The party can’t see them either.'}
+          </div>
+        </div>
+        {known && (
+          <form
+            className="lrow"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const next = applyHpEdit(text, npc.hp!, npc.maxHp!)
+              if (next !== null) setHp.mutate(next, { onSuccess: () => setText('') })
+            }}
+          >
+            <span className="num hp-lg">
+              {npc.hp}
+              <span className="muted">/{npc.maxHp}</span>
+            </span>
+            <input className="field n" aria-label="Change its HP" placeholder="-5, +3, =20" value={text} onChange={(e) => setText(e.target.value)} />
+            <button className="btn small">Set HP</button>
+          </form>
+        )}
+      </div>
+      {setHp.error && <div className="err">{(setHp.error as ApiError).message}</div>}
     </section>
   )
 }

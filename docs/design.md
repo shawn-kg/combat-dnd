@@ -27,7 +27,7 @@ This replaces an earlier, much larger design with a full attack flow, reactions,
 
 | Area | Version 1 | Later |
 | --- | --- | --- |
-| Campaign | Join link, DM approves players, each player chooses their character once | Real accounts |
+| Campaign | Join link, DM approves players, each player picks a character (or an NPC the DM allows); switching needs the DM | Real accounts |
 | Characters | Created by the DM: name, portrait, AC, max HP, current HP; HP carries over | Players editing their own sheet |
 | Monsters | Templates with name, portrait, AC, max HP | Import from the free 5e SRD |
 | Encounters | Prep ahead, add enemies from templates, hidden enemies, reveal | |
@@ -44,7 +44,7 @@ Removed from the earlier design: the DM-confirmed attack flow, reactions, send b
 1. The DM creates the campaign and its characters, then shares the join link (e.g. `/join/K7QX2`).
 2. A player opens the link, types their name and waits in a lobby.
 3. The DM approves them.
-4. The player picks their character from the ones nobody has claimed yet. This happens once: from then on that character is theirs, and their row shows a "You" tag.
+4. The player picks their character from the ones nobody has claimed yet, or an NPC the DM has marked pickable. The first pick is theirs to make; from then on that character is theirs, and their row shows a "You" tag. To play someone else they press **Switch…** and ask; the DM approves or denies on the Players card. A fight already under way keeps who they were; the switch shows from the next fight.
 5. On a new laptop, the player opens the link, picks "I'm returning as…", and the DM approves again. Their character comes with them.
 
 The DM can unassign a character (if someone picked the wrong one), remove a player, or regenerate the join code.
@@ -61,7 +61,8 @@ Everything the DM sets up is saved, so starting a fight takes seconds.
 
 - **Party:** the characters persist between sessions. The DM adds characters (each shows "Not claimed yet" until a player picks it) and sets their portrait, AC and max HP. HP carries over from the last fight, and each player can set their own current HP at any time, between fights after a rest or during one, so the DM doesn't have to.
 - **Saved encounters:** the DM can keep several ready, for example "Goblin Ambush" and "Wolves at the Bridge". Each one lists which party members are in it (untick anyone who isn't playing tonight) and its enemies from templates, with a count and a hidden option ("Goblin × 2", "Goblin Archer × 1, hidden").
-- **NPCs:** the DM's other people, neither party nor monsters (a guide, a rival, a hireling). Saved per campaign with portrait, AC and HP, which carries over between fights like a character's. Each has a **Players see AC and HP** setting (off by default, changeable mid-fight from the ⋯ menu). Players never see the NPC list itself. NPCs are opt-in per encounter, can start hidden, and can be added mid-fight with **+ Add → NPC**. On the tracker they're purple, between the party's teal and the enemies' red, and the DM runs them.
+- **NPCs:** the DM's other people, neither party nor monsters (a guide, a rival, a hireling). Saved per campaign with portrait, AC and HP, which carries over between fights like a character's. Each has a **Players see AC and HP** setting (off by default, changeable mid-fight from the ⋯ menu). Players never see the NPC list itself. NPCs are opt-in per encounter, can start hidden, and can be added mid-fight with **+ Add → NPC**. On the tracker they're purple, between the party's teal and the enemies' red, and the DM runs them, unless a player plays one.
+- **Playing an NPC:** for a session where the DM wants a player to run an NPC, the DM ticks **Players can pick** on it (off by default). A player then picks it *instead of* their character (one seat per player). Its player sees its AC and HP only if the DM also ticks **Its player sees AC and HP**, a separate setting, off by default; the rest of the party still goes by **Players see AC and HP**. If it starts hidden, its player still sees it (marked "Hidden from the party"). Players only ever see the NPCs they may pick and the one they play, never the rest of the list.
 - **D&D Beyond links:** each character can link to its D&D Beyond sheet (set by the DM, or by the player for their own). Only D&D Beyond character pages are accepted, stored as `https://www.dndbeyond.com/characters/<id>`. The tracker shows a **D&D Beyond ↗** link on party rows (**Sheet ↗** in the compact layout) that opens the sheet in a new tab. Nothing is ever fetched from D&D Beyond: it has no public API, and its terms restrict automated access. Players also get a one-time tip in the tracker about keeping it beside D&D Beyond and matching their HP.
 - Changes save automatically. Nothing needs to be re-entered at the table.
 
@@ -105,14 +106,15 @@ Postgres holds everything except image files, which go to object storage. A figh
 | `dm_device` | campaign_id, token_hash | One per browser signed in as the DM |
 | `player` | campaign_id, display_name, token_hash, status (PENDING, APPROVED, REMOVED) | No passwords |
 | `character` | campaign_id, player_id (null until claimed), name, portrait_key, ac, max_hp, current_hp, dndbeyond_url | Created by the DM; a player claims one; HP carries over |
-| `npc` | campaign_id, name, portrait_key, ac, max_hp, current_hp, stats_visible | The DM's other people; HP carries over |
+| `npc` | campaign_id, name, portrait_key, ac, max_hp, current_hp, stats_visible, player_id, pickable, player_sees_stats | The DM's other people; HP carries over; a player may play one the DM marks pickable |
+| `switch_request` | campaign_id, player_id (unique), target_kind (CHARACTER, NPC), target_id | One waiting request per player; the DM approves or denies |
 | `monster_template` | campaign_id, name, portrait_key, ac, max_hp | Reused across encounters |
 | `encounter` | name, status (PREPARING, ROLLING_INITIATIVE, ACTIVE, ENDED), version, locked_batch | `version` guards against conflicting edits; undo never goes back past `locked_batch` (the roster from Start combat) |
 | `encounter_event` | encounter_id, seq, batch, actor, type, payload, undone, created_at | Append-only; the fight itself: combatants added, attacks, edits, turn changes |
 
 An encounter's saved roster lives in three more tables: `encounter_party` (encounter_id, character_id, included), `encounter_npc` (encounter_id, npc_id, hidden; a row means the NPC is in) and `encounter_enemy` (encounter_id, monster_template_id, count, hidden). **Start combat** turns the roster into `CombatantAdded` events.
 
-`portrait_key` names a file in object storage. A player's character is set once, when `character.player_id` is filled; only the DM can change it after that.
+`portrait_key` names a file in object storage. A player has one seat: a character (`character.player_id`) or an NPC (`npc.player_id`). The first pick fills it; after that, changing needs a switch request the DM approves. Approving runs in one transaction that frees the old seat and claims the new one, and fails (leaving everything as it was) if someone took the new one meanwhile. Every seat change locks the player's row first (`select … for update`), so two requests at once can't give someone two seats.
 
 A combatant's **last turn** is not stored as a column. It is every `AttackLogged` event that combatant made during its most recent turn, minus any deleted ones. That way editing or undoing an attack updates the summary and the HP together.
 
@@ -149,7 +151,7 @@ fun viewFor(state: EncounterState, viewer: Actor): EncounterView
 
 Starting and ending a fight are DM-only endpoints rather than tracker commands, because they change the encounter's status:
 
-- **Start** (`POST /api/encounters/{id}/start`, PREPARING → ROLLING_INITIATIVE) builds combatants from the saved roster and writes them as the fight's first batch. Party combatants use the character's id, so HP can be written back; a claimed character is controlled by its player. Everyone starts at initiative 0. The batch is locked (`encounter.locked_batch`), so Undo can't take the roster back off.
+- **Start** (`POST /api/encounters/{id}/start`, PREPARING → ROLLING_INITIATIVE) builds combatants from the saved roster and writes them as the fight's first batch. Party combatants use the character's id, so HP can be written back; a claimed character (or an NPC a player plays) is controlled by its player. Everyone starts at initiative 0. The batch is locked (`encounter.locked_batch`), so Undo can't take the roster back off.
 - **Begin** (`POST .../begin`, → ACTIVE) runs `NextTurn`: round 1, the first combatant who isn't hidden or defeated.
 - **End** (`POST .../end`, → ENDED) writes party HP back in the same transaction. Commands and undo on a PREPARING or ENDED encounter are rejected.
 
@@ -163,7 +165,10 @@ A player sets their own HP with `PATCH /api/campaigns/{id}/characters/{cid}/hp` 
 | `GET` and `POST /api/join/{code}` | The join page: campaign name and returning players, then join or rejoin (rate limited) |
 | `GET /api/campaigns/{id}`, `GET /api/me/campaigns` | The campaign page for the DM or a player, refreshed every 3 seconds so the lobby updates by itself; the browser's campaigns |
 | `POST /api/campaigns/{id}/players/{pid}/approve`, `/deny`, `/remove` | DM manages players |
-| `POST /api/campaigns/{id}/characters/{cid}/claim` | A player chooses their character (once) |
+| `POST /api/campaigns/{id}/characters/{cid}/claim`, `/npcs/{nid}/claim` | A player's first pick: a character, or a pickable NPC |
+| `POST` and `DELETE /api/campaigns/{id}/switch-request` | A player asks to switch (replacing any earlier request), or takes it back |
+| `POST /api/campaigns/{id}/switch-requests/{rid}/approve`, `/deny` | DM decides a switch |
+| `POST /api/campaigns/{id}/npcs/{nid}/unassign`, `PATCH …/npcs/{nid}/hp` | DM frees an NPC; the DM or its player (if allowed to see its stats) sets its HP |
 | `GET, POST, PUT, DELETE /api/campaigns/{id}/characters` and `/monster-templates` | DM CRUD |
 | `POST /api/campaigns/{id}/portraits` | DM uploads a portrait; returns its key |
 | `POST /api/campaigns/{id}/encounters`, `DELETE /api/encounters/{id}` | DM creates or deletes an encounter (the campaign page lists them; players only see ones under way) |

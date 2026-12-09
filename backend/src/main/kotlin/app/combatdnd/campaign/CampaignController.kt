@@ -119,6 +119,40 @@ class CampaignController(private val service: CampaignService, private val limit
     @ResponseStatus(HttpStatus.NO_CONTENT)
     fun deleteNpc(@PathVariable id: UUID, @PathVariable npcId: UUID, req: HttpServletRequest) = service.deleteNpc(req, id, npcId)
 
+    /** A player's first pick, when it's an NPC the DM lets players pick. */
+    @PostMapping("/campaigns/{id}/npcs/{npcId}/claim")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun claimNpc(@PathVariable id: UUID, @PathVariable npcId: UUID, req: HttpServletRequest) = service.claimNpc(req, id, npcId)
+
+    @PostMapping("/campaigns/{id}/npcs/{npcId}/unassign")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun unassignNpc(@PathVariable id: UUID, @PathVariable npcId: UUID, req: HttpServletRequest) = service.unassignNpc(req, id, npcId)
+
+    /** The DM, or the NPC's player if the DM lets them see its HP. */
+    @PatchMapping("/campaigns/{id}/npcs/{npcId}/hp")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun setNpcHp(@PathVariable id: UUID, @PathVariable npcId: UUID, @RequestBody body: HpRequest, req: HttpServletRequest) =
+        service.setNpcHp(req, id, npcId, body.hp)
+
+    // ---------- switching ----------
+
+    /** A player asks to switch to another character or NPC (replaces their earlier request). */
+    @PostMapping("/campaigns/{id}/switch-request")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun requestSwitch(@PathVariable id: UUID, @RequestBody body: SwitchRequestBody, req: HttpServletRequest) = service.requestSwitch(req, id, body)
+
+    @DeleteMapping("/campaigns/{id}/switch-request")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun cancelSwitch(@PathVariable id: UUID, req: HttpServletRequest) = service.cancelSwitch(req, id)
+
+    @PostMapping("/campaigns/{id}/switch-requests/{requestId}/approve")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun approveSwitch(@PathVariable id: UUID, @PathVariable requestId: UUID, req: HttpServletRequest) = service.approveSwitch(req, id, requestId)
+
+    @PostMapping("/campaigns/{id}/switch-requests/{requestId}/deny")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun denySwitch(@PathVariable id: UUID, @PathVariable requestId: UUID, req: HttpServletRequest) = service.denySwitch(req, id, requestId)
+
     // ---------- monster templates ----------
 
     @PostMapping("/campaigns/{id}/monster-templates")
@@ -152,11 +186,11 @@ class CampaignController(private val service: CampaignService, private val limit
 /**
  * Join links are the only thing protecting a campaign (besides DM approval), so guessing codes is throttled:
  * at most 30 join requests per address per 10 minutes. In memory, which is fine for one server.
+ * The API tests raise the limit (combat.join-limit), since every test joins from the same address.
  */
 @org.springframework.stereotype.Component
-class JoinRateLimiter {
+class JoinRateLimiter(@org.springframework.beans.factory.annotation.Value("\${combat.join-limit:30}") private val limit: Int) {
     private val windowMillis = 10 * 60 * 1000L
-    private val limit = 30
     private val hits = ConcurrentHashMap<String, MutableList<Long>>()
 
     fun check(req: HttpServletRequest) {

@@ -20,7 +20,18 @@ data class NpcRow(
     val maxHp: Int,
     val hp: Int,
     val statsVisible: Boolean,
+    /** The player who plays it; null when the DM does. */
+    val playerId: UUID? = null,
+    /** Players may pick it as their seat. */
+    val pickable: Boolean = false,
+    /** Its player sees its AC and HP (the rest of the party goes by statsVisible). */
+    val playerSeesStats: Boolean = false,
 )
+
+enum class SeatKind { CHARACTER, NPC }
+
+/** A player asking the DM to switch to another character or NPC. */
+data class SwitchRequestRow(val id: UUID, val playerId: UUID, val kind: SeatKind, val targetId: UUID)
 
 data class CharacterRow(
     val id: UUID,
@@ -109,9 +120,19 @@ class CampaignRepository(private val jdbc: JdbcClient) {
         jdbc.sql("update player set status = ? where id = ?").params(status.name, playerId).update()
     }
 
-    /** Removed players lose their sign-in and their character goes back to unclaimed. */
+    /**
+     * Locks the player's row until the transaction ends. Everything that changes a player's seat takes this
+     * first, so two requests at once (say, picking a character and an NPC in two tabs) run one after the other
+     * and the "one seat per player" check can't be raced.
+     */
+    fun lockPlayer(playerId: UUID) {
+        jdbc.sql("select id from player where id = ? for update").param(playerId).query(UUID::class.java).optional()
+    }
+
+    /** Removed players lose their sign-in, their character or NPC goes back to unclaimed, and any switch request goes. */
     fun removePlayer(playerId: UUID) {
-        jdbc.sql("update character set player_id = null where player_id = ?").param(playerId).update()
+        releaseSeat(playerId)
+        jdbc.sql("delete from switch_request where player_id = ?").param(playerId).update()
         jdbc.sql("update player set status = 'REMOVED', token_hash = null where id = ?").param(playerId).update()
     }
 
@@ -164,9 +185,15 @@ class CampaignRepository(private val jdbc: JdbcClient) {
         jdbc.sql("update character set player_id = null where id = ?").param(characterId).update()
     }
 
+    /** Frees whatever the player plays: their character, or their NPC. */
+    fun releaseSeat(playerId: UUID) {
+        jdbc.sql("update character set player_id = null where player_id = ?").param(playerId).update()
+        jdbc.sql("update npc set player_id = null where player_id = ?").param(playerId).update()
+    }
+
     // ---------- NPCs ----------
 
-    private val npcCols = "id, name, portrait_key, ac, max_hp, current_hp, stats_visible"
+    private val npcCols = "id, name, portrait_key, ac, max_hp, current_hp, stats_visible, player_id, pickable, player_sees_stats"
 
     fun npcs(campaignId: UUID): List<NpcRow> =
         jdbc.sql("select $npcCols from npc where campaign_id = ? order by name").param(campaignId).query(::npcRow).list()
@@ -174,15 +201,68 @@ class CampaignRepository(private val jdbc: JdbcClient) {
     fun npc(campaignId: UUID, id: UUID): NpcRow? =
         jdbc.sql("select $npcCols from npc where campaign_id = ? and id = ?").params(campaignId, id).query(::npcRow).optional().orElse(null)
 
-    fun createNpc(campaignId: UUID, name: String, portraitKey: String?, ac: Int, maxHp: Int, hp: Int, statsVisible: Boolean): UUID =
-        jdbc.sql(
-            "insert into npc (campaign_id, name, portrait_key, ac, max_hp, current_hp, stats_visible) values (?, ?, ?, ?, ?, ?, ?) returning id",
-        ).params(listOf(campaignId, name, portraitKey, ac, maxHp, hp, statsVisible)).query(UUID::class.java).single()
+    fun npcOf(playerId: UUID): NpcRow? =
+        jdbc.sql("select $npcCols from npc where player_id = ?").param(playerId).query(::npcRow).optional().orElse(null)
 
-    fun updateNpc(id: UUID, name: String, portraitKey: String?, ac: Int, maxHp: Int, hp: Int, statsVisible: Boolean) {
-        jdbc.sql("update npc set name = ?, portrait_key = ?, ac = ?, max_hp = ?, current_hp = ?, stats_visible = ? where id = ?")
-            .params(listOf(name, portraitKey, ac, maxHp, hp, statsVisible, id)).update()
+    fun createNpc(campaignId: UUID, name: String, portraitKey: String?, ac: Int, maxHp: Int, hp: Int, statsVisible: Boolean, pickable: Boolean, playerSeesStats: Boolean): UUID =
+        jdbc.sql(
+            "insert into npc (campaign_id, name, portrait_key, ac, max_hp, current_hp, stats_visible, pickable, player_sees_stats) values (?, ?, ?, ?, ?, ?, ?, ?, ?) returning id",
+        ).params(listOf(campaignId, name, portraitKey, ac, maxHp, hp, statsVisible, pickable, playerSeesStats)).query(UUID::class.java).single()
+
+    fun updateNpc(id: UUID, name: String, portraitKey: String?, ac: Int, maxHp: Int, hp: Int, statsVisible: Boolean, pickable: Boolean, playerSeesStats: Boolean) {
+        jdbc.sql("update npc set name = ?, portrait_key = ?, ac = ?, max_hp = ?, current_hp = ?, stats_visible = ?, pickable = ?, player_sees_stats = ? where id = ?")
+            .params(listOf(name, portraitKey, ac, maxHp, hp, statsVisible, pickable, playerSeesStats, id)).update()
     }
+
+    fun setNpcHp(id: UUID, hp: Int) {
+        jdbc.sql("update npc set current_hp = ? where id = ?").params(hp, id).update()
+    }
+
+    /** Claims only if the NPC is still free; false when someone got there first. Whether it's pickable is checked by the caller. */
+    fun claimNpc(npcId: UUID, playerId: UUID): Boolean =
+        jdbc.sql("update npc set player_id = ? where id = ? and player_id is null").params(playerId, npcId).update() == 1
+
+    fun unassignNpc(npcId: UUID) {
+        jdbc.sql("update npc set player_id = null where id = ?").param(npcId).update()
+    }
+
+    // ---------- switch requests ----------
+
+    /** A player's new request replaces their old one. */
+    fun saveSwitchRequest(campaignId: UUID, playerId: UUID, kind: SeatKind, targetId: UUID) {
+        jdbc.sql(
+            """
+            insert into switch_request (campaign_id, player_id, target_kind, target_id) values (?, ?, ?, ?)
+            on conflict (player_id) do update set target_kind = excluded.target_kind, target_id = excluded.target_id, created_at = now()
+            """.trimIndent(),
+        ).params(campaignId, playerId, kind.name, targetId).update()
+    }
+
+    fun switchRequests(campaignId: UUID): List<SwitchRequestRow> =
+        jdbc.sql("select id, player_id, target_kind, target_id from switch_request where campaign_id = ? order by created_at")
+            .param(campaignId).query(::switchRow).list()
+
+    fun switchRequest(campaignId: UUID, id: UUID): SwitchRequestRow? =
+        jdbc.sql("select id, player_id, target_kind, target_id from switch_request where campaign_id = ? and id = ?")
+            .params(campaignId, id).query(::switchRow).optional().orElse(null)
+
+    fun deleteSwitchRequest(id: UUID) {
+        jdbc.sql("delete from switch_request where id = ?").param(id).update()
+    }
+
+    fun deleteSwitchRequestOf(playerId: UUID) {
+        jdbc.sql("delete from switch_request where player_id = ?").param(playerId).update()
+    }
+
+    /** When a character or NPC is deleted, requests to switch to it go too. */
+    fun deleteSwitchRequestsFor(targetId: UUID) {
+        jdbc.sql("delete from switch_request where target_id = ?").param(targetId).update()
+    }
+
+    private fun switchRow(rs: ResultSet, @Suppress("UNUSED_PARAMETER") n: Int) = SwitchRequestRow(
+        rs.getObject("id", UUID::class.java), rs.getObject("player_id", UUID::class.java),
+        SeatKind.valueOf(rs.getString("target_kind")), rs.getObject("target_id", UUID::class.java),
+    )
 
     fun deleteNpc(id: UUID) {
         jdbc.sql("delete from npc where id = ?").param(id).update()
@@ -191,6 +271,7 @@ class CampaignRepository(private val jdbc: JdbcClient) {
     private fun npcRow(rs: ResultSet, @Suppress("UNUSED_PARAMETER") n: Int) = NpcRow(
         rs.getObject("id", UUID::class.java), rs.getString("name"), rs.getString("portrait_key"),
         rs.getInt("ac"), rs.getInt("max_hp"), rs.getInt("current_hp"), rs.getBoolean("stats_visible"),
+        rs.getObject("player_id", UUID::class.java), rs.getBoolean("pickable"), rs.getBoolean("player_sees_stats"),
     )
 
     // ---------- monster templates ----------
