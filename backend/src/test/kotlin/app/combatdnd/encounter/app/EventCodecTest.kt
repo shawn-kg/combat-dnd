@@ -50,6 +50,7 @@ class EventCodecTest {
             """{"combatant":{"id":"boss","name":"Goblin Boss","side":"ENEMY","controller":{"kind":"dm"},"initiative":21,"ac":15,"hp":30,"maxHp":30,"portraitKey":null,"hidden":false,"defeated":false}}""",
         ) as Event.CombatantAdded
         assertEquals(false, added.combatant.statsVisible)
+        assertEquals(false, added.combatant.playerSeesStats) // added later still: an old fight reveals nothing
         val edited = codec.decode(
             "CombatantEdited",
             """{"id":"boss","name":null,"portraitKey":null,"initiative":null,"ac":null,"hp":12,"maxHp":null}""",

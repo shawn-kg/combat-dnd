@@ -99,11 +99,11 @@
 <section class="band">
   <div class="wrap">
     <h1>Data: Postgres and migrations</h1>
-    <p class="lead">Everything that has to survive a restart lives in 12 tables in one Postgres database. They weren’t designed in one go: seven migration files built them up as features arrived, and the seventh fixed what a review turned up. Drag the slider to replay that history, and click any table to look inside.</p>
+    <p class="lead">Everything that has to survive a restart lives in 13 tables in one Postgres database. They weren’t designed in one go: eight migration files built them up as features arrived. The seventh fixed what a review turned up, and the eighth let players play NPCs and switch characters. Drag the slider to replay that history, and click any table to look inside.</p>
 
     <div class="ver">
-      <span class="vlabel" id="vLabel">V7</span>
-      <input type="range" id="vRange" min="1" max="7" step="1" value="7" aria-label="Schema version">
+      <span class="vlabel" id="vLabel">V8</span>
+      <input type="range" id="vRange" min="1" max="8" step="1" value="8" aria-label="Schema version">
       <div class="ticks" id="vTicks" role="group" aria-label="Migrations"></div>
     </div>
     <div class="schema" id="schema"></div>
@@ -362,7 +362,7 @@
     <h2>Quick check</h2>
     <div class="quiz">
       <div class="q" data-answer="2"><p>You need a new column on <code>character</code>. What do you do?</p>
-        <div class="opts"><button>Edit V1 and add the column there</button><button>Run <code>alter table</code> by hand on Neon</button><button>Add <code>V7__something.sql</code> with an <code>alter table</code>, and let Flyway apply it on the next start</button></div>
+        <div class="opts"><button>Edit V1 and add the column there</button><button>Run <code>alter table</code> by hand on Neon</button><button>Add <code>V9__something.sql</code> with an <code>alter table</code>, and let Flyway apply it on the next start</button></div>
         <div class="explain" hidden><b></b>V1 has already run everywhere, so editing it makes Flyway refuse to start (checksum mismatch). Hand changes aren’t recorded and won’t happen on anyone else’s database. A new migration runs once everywhere, in order.</div></div>
       <div class="q" data-answer="1"><p>Someone steals a copy of the database. Can they sign in as the DM?</p>
         <div class="opts"><button>Yes: the DM’s token is in <code>dm_device</code></button><button>No: only hashes are stored, and a hash can’t be turned back into the cookie</button><button>Only if they also know the join code</button></div>
@@ -534,6 +534,23 @@ alter table character add constraint character_portrait_key_fkey foreign key (po
 
 comment on column character.portrait_key is 'A picture in the portrait table (<campaign id>/<random>.jpg); null shows initials.';
 </script>
+<script type="text/plain" id="m8">
+-- V8__play_npcs_and_switching.sql
+alter table npc add column player_id uuid unique references player (id) on delete set null;
+alter table npc add column pickable boolean not null default false;
+alter table npc add column player_sees_stats boolean not null default false;
+
+-- target_id points at character or npc depending on target_kind, so it has no foreign key.
+create table switch_request (
+    id          uuid primary key default gen_random_uuid(),
+    campaign_id uuid        not null references campaign (id) on delete cascade,
+    player_id   uuid        not null unique references player (id) on delete cascade,
+    target_kind text        not null check (target_kind in ('CHARACTER', 'NPC')),
+    target_id   uuid        not null,
+    created_at  timestamptz not null default now()
+);
+create index switch_request_campaign_idx on switch_request (campaign_id);
+</script>
 <script type="text/plain" id="m6">
 -- V6__dndbeyond_links.sql
 -- A link to the character's D&D Beyond sheet, opened in a new tab. Nothing is fetched from D&D Beyond.
@@ -557,8 +574,10 @@ alter table character add column dndbeyond_url text;
       cols: [['id', 'uuid', 'primary key'], ['campaign_id', 'uuid', 'indexed'], ['token_hash', 'text', 'unique; hash of that browser’s cookie'], ['created_at', 'timestamptz', '']], fks: [['campaign_id', 'campaign', 'cascade']] },
     character: { g: 'People', v: 1, why: 'The party’s characters. HP lives here so it carries over between fights; a player claims one by filling player_id.', code: 'campaign/CampaignRepository.kt',
       cols: [['id', 'uuid', 'primary key'], ['campaign_id', 'uuid', 'indexed'], ['player_id', 'uuid', 'unique: one character per player'], ['name', 'text', ''], ['portrait_key', 'text', 'points at portrait.key (not enforced)', 1, null, {7: 'foreign key to portrait.key since V7'}], ['ac', 'int', 'check ≥ 0'], ['max_hp', 'int', 'check > 0'], ['current_hp', 'int', 'check ≥ 0'], ['dndbeyond_url', 'text', 'optional sheet link', 6]], fks: [['campaign_id', 'campaign', 'cascade'], ['player_id', 'player', 'set null'], ['portrait_key', 'portrait', 'set null', 7]] },
-    npc: { g: 'People', v: 5, why: 'The DM’s other people. Like characters, their HP carries over; stats_visible decides whether players see AC and HP.', code: 'campaign/CampaignRepository.kt',
-      cols: [['id', 'uuid', 'primary key'], ['campaign_id', 'uuid', 'indexed'], ['name', 'text', ''], ['portrait_key', 'text', 'not enforced', 1, null, {7: 'foreign key to portrait.key since V7'}], ['ac', 'int', 'check ≥ 0'], ['max_hp', 'int', 'check > 0'], ['current_hp', 'int', 'check ≥ 0'], ['stats_visible', 'boolean', 'default false'], ['created_at', 'timestamptz', '']], fks: [['campaign_id', 'campaign', 'cascade'], ['portrait_key', 'portrait', 'set null', 7]] },
+    npc: { g: 'People', v: 5, why: 'The DM’s other people. Like characters, their HP carries over; stats_visible decides whether players see AC and HP. Since V8 a player can play one the DM marks pickable, instead of their character.', code: 'campaign/CampaignRepository.kt',
+      cols: [['id', 'uuid', 'primary key'], ['campaign_id', 'uuid', 'indexed'], ['name', 'text', ''], ['portrait_key', 'text', 'not enforced', 1, null, {7: 'foreign key to portrait.key since V7'}], ['ac', 'int', 'check ≥ 0'], ['max_hp', 'int', 'check > 0'], ['current_hp', 'int', 'check ≥ 0'], ['stats_visible', 'boolean', 'default false: the party sees AC and HP'], ['created_at', 'timestamptz', ''], ['player_id', 'uuid', 'unique: who plays it; null means the DM', 8], ['pickable', 'boolean', 'default false: players may pick it', 8], ['player_sees_stats', 'boolean', 'default false: its own player sees AC and HP', 8]], fks: [['campaign_id', 'campaign', 'cascade'], ['portrait_key', 'portrait', 'set null', 7], ['player_id', 'player', 'set null', 8]] },
+    switch_request: { g: 'People', v: 8, why: 'A player asking the DM to play someone else. One per player (a new request replaces the old); the DM approves or denies it.', code: 'campaign/CampaignRepository.kt',
+      cols: [['id', 'uuid', 'primary key'], ['campaign_id', 'uuid', 'indexed'], ['player_id', 'uuid', 'unique: one waiting request per player'], ['target_kind', 'text', 'CHARACTER or NPC'], ['target_id', 'uuid', 'a character or an NPC, so no foreign key: checked when the DM approves'], ['created_at', 'timestamptz', '']], fks: [['campaign_id', 'campaign', 'cascade'], ['player_id', 'player', 'cascade']] },
     monster_template: { g: 'Fight setup', v: 1, why: 'Reusable monsters. Adding enemies copies their name, AC, HP and portrait.', code: 'campaign/CampaignRepository.kt',
       cols: [['id', 'uuid', 'primary key'], ['campaign_id', 'uuid', 'not indexed', 1, null, {7: 'indexed since V7'}], ['name', 'text', ''], ['portrait_key', 'text', 'not enforced', 1, null, {7: 'foreign key to portrait.key since V7'}], ['ac', 'int', 'check ≥ 0'], ['max_hp', 'int', 'check > 0']], fks: [['campaign_id', 'campaign', 'cascade'], ['portrait_key', 'portrait', 'set null', 7]] },
     encounter: { g: 'Fight setup', v: 1, why: 'One fight: its status from PREPARING to ENDED, and its version, which every command and undo bumps.', code: 'encounter/app/EncounterRepository.kt',
@@ -582,9 +601,10 @@ alter table character add column dndbeyond_url text;
     { v: 5, file: 'V5__npcs.sql', title: 'NPCs', note: 'A new kind of person with HP that carries over, and a table for which NPCs are in a saved fight.', added: ['npc', 'encounter_npc'], changed: [] },
     { v: 6, file: 'V6__dndbeyond_links.sql', title: 'D&D Beyond links', note: 'One optional column. Existing characters simply have no link.', added: [], changed: ['character'] },
     { v: 7, file: 'V7__tidy_up.sql', title: 'Tidying up', note: 'Fixes the gaps this chapter used to list: five indexes, the leftover DM column dropped (finishing V4’s expand/contract), portraits linked to their campaign, and portrait keys turned into real foreign keys after clearing any that pointed at nothing.', added: [], changed: ['campaign', 'character', 'npc', 'monster_template', 'encounter', 'encounter_party', 'encounter_enemy', 'encounter_npc', 'portrait'] },
+    { v: 8, file: 'V8__play_npcs_and_switching.sql', title: 'Playing NPCs, switching characters', note: 'Three columns on npc, all with defaults that change nothing for existing rows, and a table of waiting switch requests. target_id can point at either of two tables, so a foreign key can’t guard it; the app checks it inside the approving transaction instead.', added: ['switch_request'], changed: ['npc'] },
   ]
 
-  let ver = 7
+  let ver = 8
   // A column exists at this version (added, not yet removed); its note can change in a later version.
   const colAt = (c) => (c[3] || 1) <= ver && !(c[4] && c[4] <= ver)
   const noteAt = (c) => { const later = c[5] ? Object.keys(c[5]).map(Number).filter((v) => v <= ver) : []; return later.length ? c[5][Math.max(...later)] : c[2] }

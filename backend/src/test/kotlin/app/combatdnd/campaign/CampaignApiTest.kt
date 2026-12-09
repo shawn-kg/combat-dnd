@@ -31,7 +31,7 @@ import kotlin.test.assertTrue
  * Campaigns, joining and characters over real HTTP, with each "browser" keeping its own cookies.
  * Needs Postgres, so it only runs with RUN_DB_TESTS=true (CI provides one).
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["combat.join-limit=1000"])
 @ActiveProfiles("dev")
 @EnabledIfEnvironmentVariable(named = "RUN_DB_TESTS", matches = "true")
 class CampaignApiTest(
@@ -286,5 +286,91 @@ class CampaignApiTest(
         assertEquals("PLAYER", sam.read("/api/me/campaigns").single().get("role").asString())
         assertEquals(0, Browser().read("/api/me/campaigns").size())
         assertNull(sam.read("/api/campaigns/${t.id}").get("joinCode").takeUnless { it.isNull })
+    }
+
+    @Test
+    fun `players pick a pickable NPC instead of a character, and secret NPCs stay secret`() {
+        val t = Table()
+        val npc = { body: String -> t.dm.post("/api/campaigns/${t.id}/npcs", body).also { assertEquals(201, it.statusCode(), it.body()) }.json().get("id").asString() }
+        val spy = npc("""{"name":"Spy","ac":12,"maxHp":10,"pickable":true}""")
+        val villain = npc("""{"name":"Villain","ac":18,"maxHp":90}""")
+        val (sam, samId) = t.approvedPlayer("Sam")
+
+        // Sam sees the pickable spy (no stats), never the villain, and can't pick the villain even by id.
+        val playable = sam.read("/api/campaigns/${t.id}").get("playableNpcs")
+        assertEquals(listOf("Spy"), playable.toList().map { it.get("name").asString() })
+        assertTrue(playable[0].get("hp").isNull)
+        assertEquals(404, sam.post("/api/campaigns/${t.id}/npcs/$villain/claim").statusCode())
+
+        assertEquals(204, sam.post("/api/campaigns/${t.id}/npcs/$spy/claim").statusCode())
+        val me = sam.read("/api/campaigns/${t.id}").get("me")
+        assertEquals(spy, me.get("npcId").asString())
+        assertTrue(me.get("characterId").isNull)
+        // One seat each: no character on top, and nobody else gets the spy.
+        assertEquals(409, sam.post("/api/campaigns/${t.id}/characters/${t.lyra}/claim").statusCode())
+        val (jordan, _) = t.approvedPlayer("Jordan")
+        assertEquals(0, jordan.read("/api/campaigns/${t.id}").get("playableNpcs").size())
+        assertEquals(409, jordan.post("/api/campaigns/${t.id}/npcs/$spy/claim").statusCode())
+        assertEquals("Sam", t.dm.read("/api/campaigns/${t.id}").get("npcs").first { it.get("id").asString() == spy }.get("playerName").asString())
+
+        // Its player sees its AC and HP only once the DM ticks "its player sees AC and HP"; then they may set its HP.
+        assertEquals(403, sam.call("PATCH", "/api/campaigns/${t.id}/npcs/$spy/hp", """{"hp":4}""").statusCode())
+        t.dm.call("PUT", "/api/campaigns/${t.id}/npcs/$spy", """{"name":"Spy","ac":12,"maxHp":10,"pickable":true,"playerSeesStats":true}""")
+        assertEquals(10, sam.read("/api/campaigns/${t.id}").get("playableNpcs")[0].get("hp").asInt())
+        assertEquals(204, sam.call("PATCH", "/api/campaigns/${t.id}/npcs/$spy/hp", """{"hp":4}""").statusCode())
+        assertEquals(403, jordan.call("PATCH", "/api/campaigns/${t.id}/npcs/$spy/hp", """{"hp":1}""").statusCode())
+
+        // Removing Sam frees the spy.
+        t.dm.post("/api/campaigns/${t.id}/players/$samId/remove")
+        assertEquals(listOf("Spy"), jordan.read("/api/campaigns/${t.id}").get("playableNpcs").toList().map { it.get("name").asString() })
+        assertEquals(204, t.dm.post("/api/campaigns/${t.id}/npcs/$spy/unassign").statusCode())
+    }
+
+    @Test
+    fun `switching needs the DM - a request, then approve or deny`() {
+        val t = Table()
+        val spy = t.dm.post("/api/campaigns/${t.id}/npcs", """{"name":"Spy","ac":12,"maxHp":10,"pickable":true}""").json().get("id").asString()
+        val (sam, samId) = t.approvedPlayer("Sam")
+        val ask = { b: Browser, kind: String, id: String -> b.post("/api/campaigns/${t.id}/switch-request", """{"kind":"$kind","targetId":"$id"}""").statusCode() }
+        fun requests() = t.dm.read("/api/campaigns/${t.id}").get("switchRequests")
+
+        assertEquals(400, ask(sam, "NPC", spy)) // nothing picked yet: just pick
+        sam.post("/api/campaigns/${t.id}/characters/${t.lyra}/claim")
+        assertEquals(400, ask(sam, "CHARACTER", t.lyra)) // already Lyra
+        assertEquals(204, ask(sam, "CHARACTER", t.bram))
+        assertEquals(204, ask(sam, "NPC", spy)) // replaces the request for Bram
+        assertEquals(listOf("Spy"), requests().toList().map { it.get("targetName").asString() })
+        assertEquals("Spy", sam.read("/api/campaigns/${t.id}").get("switchRequests")[0].get("targetName").asString())
+        val first = requests()[0].get("id").asString()
+        assertEquals(403, sam.post("/api/campaigns/${t.id}/switch-requests/$first/approve").statusCode())
+
+        // Denied: nothing changes.
+        assertEquals(204, t.dm.post("/api/campaigns/${t.id}/switch-requests/$first/deny").statusCode())
+        assertEquals(0, requests().size())
+        assertEquals(t.lyra, sam.read("/api/campaigns/${t.id}").get("me").get("characterId").asString())
+
+        // Approved: Lyra is free again and Sam plays the spy.
+        ask(sam, "NPC", spy)
+        assertEquals(204, t.dm.post("/api/campaigns/${t.id}/switch-requests/${requests()[0].get("id").asString()}/approve").statusCode())
+        val me = sam.read("/api/campaigns/${t.id}").get("me")
+        assertEquals(spy, me.get("npcId").asString())
+        assertTrue(me.get("characterId").isNull)
+        assertTrue(t.dm.read("/api/campaigns/${t.id}").get("characters").first { it.get("id").asString() == t.lyra }.get("playerId").isNull)
+
+        // If the target is taken before the DM approves, the approval fails and Sam keeps the spy.
+        ask(sam, "CHARACTER", t.bram)
+        val (jordan, _) = t.approvedPlayer("Jordan")
+        jordan.post("/api/campaigns/${t.id}/characters/${t.bram}/claim")
+        assertEquals(409, t.dm.post("/api/campaigns/${t.id}/switch-requests/${requests()[0].get("id").asString()}/approve").statusCode())
+        assertEquals(spy, sam.read("/api/campaigns/${t.id}").get("me").get("npcId").asString())
+        assertEquals(409, ask(sam, "CHARACTER", t.bram)) // and a new request for someone taken is refused
+
+        // A player can take their request back; removing a player clears theirs.
+        ask(sam, "CHARACTER", t.lyra)
+        assertEquals(204, sam.call("DELETE", "/api/campaigns/${t.id}/switch-request").statusCode())
+        assertEquals(0, requests().size())
+        ask(sam, "CHARACTER", t.lyra)
+        t.dm.post("/api/campaigns/${t.id}/players/$samId/remove")
+        assertEquals(0, requests().size())
     }
 }

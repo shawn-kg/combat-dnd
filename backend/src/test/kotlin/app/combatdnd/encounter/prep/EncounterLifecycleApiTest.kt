@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
  * An encounter from prep to the end of the fight, over real HTTP with each browser keeping its own cookies.
  * Needs Postgres, so it only runs with RUN_DB_TESTS=true (CI provides one).
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["combat.join-limit=1000"])
 @ActiveProfiles("dev")
 @EnabledIfEnvironmentVariable(named = "RUN_DB_TESTS", matches = "true")
 class EncounterLifecycleApiTest(@Autowired private val env: Environment, @Autowired private val json: ObjectMapper) {
@@ -265,5 +265,34 @@ class EncounterLifecycleApiTest(@Autowired private val env: Environment, @Autowi
         t.dm.ok("DELETE", "/api/encounters/$enc")
         assertEquals(404, t.dm.call("GET", "/api/encounters/$enc/prep").statusCode())
         assertEquals(0, t.dm.read("/api/campaigns/${t.id}").get("encounters").size())
+    }
+
+    @Test
+    fun `a player plays an NPC in the next fight - they run it, the party still can't see its stats`() {
+        val t = Table()
+        val spy = t.dm.ok("POST", "/api/campaigns/${t.id}/npcs", """{"name":"Spy","ac":12,"maxHp":10,"pickable":true,"playerSeesStats":true}""")!!.get("id").asString()
+        val jordan = Browser().also { b ->
+            val pid = b.ok("POST", "/api/join/${t.code}", """{"name":"Jordan"}""")!!.get("playerId").asString()
+            t.dm.ok("POST", "/api/campaigns/${t.id}/players/$pid/approve")
+            b.ok("POST", "/api/campaigns/${t.id}/npcs/$spy/claim")
+        }
+        val enc = t.dm.ok("POST", "/api/campaigns/${t.id}/encounters", """{"name":"Heist"}""")!!.get("id").asString()
+        t.dm.ok("PUT", "/api/encounters/$enc/prep", """{"name":"Heist","npcs":[{"npcId":"$spy"}],"enemies":[{"templateId":"${t.goblin}","count":1}]}""")
+        t.dm.ok("POST", "/api/encounters/$enc/start")
+
+        val mine = jordan.read("/api/encounters/$enc/state").combatant("Spy")
+        assertTrue(mine.get("controlledByViewer").asBoolean())
+        assertTrue(mine.get("runByPlayer").asBoolean())
+        assertEquals(10, mine.get("hp").asInt()) // the DM lets its player see
+        assertTrue(t.player.read("/api/encounters/$enc/state").combatant("Spy").get("hp").isNull) // Sam doesn't
+
+        // Jordan rolls the spy's initiative and attacks on its turn.
+        jordan.ok("POST", "/api/encounters/$enc/commands", """{"type":"RollInitiative","id":"$spy","initiative":25}""")
+        val goblin = t.dm.read("/api/encounters/$enc/state").combatant("Goblin").get("id").asString()
+        t.dm.ok("POST", "/api/encounters/$enc/commands", """{"type":"SetInitiatives","initiatives":{"$spy":25,"$goblin":3}}""")
+        t.dm.ok("POST", "/api/encounters/$enc/begin")
+        assertEquals(spy, t.dm.read("/api/encounters/$enc/state").get("currentId").asString())
+        jordan.ok("POST", "/api/encounters/$enc/commands", """{"type":"LogAttack","attackerId":"$spy","targetId":"$goblin","hit":true,"damage":3}""")
+        assertEquals(4, t.dm.read("/api/encounters/$enc/state").combatant("Goblin").get("hp").asInt())
     }
 }

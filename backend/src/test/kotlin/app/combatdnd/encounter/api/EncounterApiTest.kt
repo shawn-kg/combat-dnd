@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
  * The tracker API over real HTTP and Postgres. Needs a database (see application.yml's DATABASE_URL),
  * so it only runs with RUN_DB_TESTS=true. CI provides a Postgres service.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["combat.join-limit=1000"])
 @ActiveProfiles("dev")
 @EnabledIfEnvironmentVariable(named = "RUN_DB_TESTS", matches = "true")
 class EncounterApiTest(

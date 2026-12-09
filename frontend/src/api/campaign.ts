@@ -8,7 +8,32 @@ export interface PlayerDto {
   id: string
   name: string
   status: PlayerStatus
+  /** What they play: a character or an NPC (never both), or neither yet. */
   characterId: string | null
+  npcId: string | null
+}
+
+export type SeatKind = 'CHARACTER' | 'NPC'
+
+/** A player asking the DM to switch to another character or NPC. */
+export interface SwitchRequestDto {
+  id: string
+  playerId: string
+  playerName: string
+  kind: SeatKind
+  targetId: string
+  targetName: string
+}
+
+/** An NPC as a player sees it: one they may pick, or the one they play. AC and HP only if the DM lets its player see them. */
+export interface PlayerNpcDto {
+  id: string
+  name: string
+  portraitKey: string | null
+  mine: boolean
+  ac: number | null
+  hp: number | null
+  maxHp: number | null
 }
 
 export interface CharacterDto {
@@ -34,6 +59,12 @@ export interface NpcDto {
   maxHp: number
   /** Whether players see its AC and HP on the tracker. */
   statsVisible: boolean
+  /** Players may pick it to play instead of their character. */
+  pickable: boolean
+  /** The player who plays it sees its AC and HP (separate from statsVisible). */
+  playerSeesStats: boolean
+  playerId: string | null
+  playerName: string | null
 }
 
 export interface TemplateDto {
@@ -63,6 +94,10 @@ export interface CampaignView {
   dmDevices: number
   /** DM only. */
   npcs: NpcDto[]
+  /** DM: every waiting switch request. A player: their own, if any. */
+  switchRequests: SwitchRequestDto[]
+  /** Players only: NPCs they may pick, plus the one they play. */
+  playableNpcs: PlayerNpcDto[]
 }
 
 export interface DmLinkInfo {

@@ -227,6 +227,31 @@ class DmEditingTest {
     }
 
     @Test
+    fun `a player who plays an NPC sees its AC and HP only if the DM lets its player see them, and the party still doesn't`() {
+        val spy = CombatantId("spy")
+        val npc = Combatant(spy, "Spy", Side.NPC, Controller.Player(BRAM_PLAYER), 10, 12, 8, 10, hidden = true)
+        val s = ambush(current = BOSS).run(Actor.Dm to Command.AddCombatant(npc))
+        fun seen(state: EncounterState, viewer: Actor) = viewFor(state, viewer).combatants.find { it.id == spy }
+
+        // Hidden from the party, but its own player sees it (waiting to appear), without AC or HP.
+        assertNull(seen(s, lyraActor))
+        val mine = assertNotNull(seen(s, bramActor))
+        assertTrue(mine.controlledByViewer)
+        assertNull(mine.hp)
+        assertNull(mine.ac)
+        // Without the DM's say-so they can't change its HP either: they aren't allowed to know it.
+        assertIs<Decision.Rejected>(decide(s, Command.EditCombatant(spy, hp = 5), bramActor))
+
+        val allowed = Combatant(CombatantId("spy2"), "Spy", Side.NPC, Controller.Player(BRAM_PLAYER), 10, 12, 8, 10, playerSeesStats = true)
+        val t = ambush(current = BOSS).run(Actor.Dm to Command.AddCombatant(allowed))
+        fun seen2(viewer: Actor) = viewFor(t, viewer).combatants.first { it.id == allowed.id }
+        assertEquals(8, seen2(bramActor).hp)
+        assertEquals(12, seen2(bramActor).ac)
+        assertNull(seen2(lyraActor).hp) // the rest of the party goes by statsVisible
+        assertEquals(5, t.run(bramActor to Command.EditCombatant(allowed.id, hp = 5)).combatant(allowed.id).hp)
+    }
+
+    @Test
     fun `nobody at 0 HP can attack, but they still take their turn, and healing lets them attack again`() {
         val down = ambush().run(Actor.Dm to Command.EditCombatant(LYRA, hp = 0))
         val r = decide(down, hit(LYRA, BOSS, 5), lyraActor)

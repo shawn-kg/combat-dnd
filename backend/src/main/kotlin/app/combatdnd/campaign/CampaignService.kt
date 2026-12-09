@@ -61,22 +61,39 @@ class CampaignService(
         val players = repo.players(campaignId)
         val names = players.associate { it.id to it.name }
         val characters = repo.characters(campaignId)
+        val npcs = repo.npcs(campaignId)
         val toDto = { ch: CharacterRow -> CharacterDto(ch.id, ch.name, ch.portraitKey, ch.ac, ch.hp, ch.maxHp, ch.playerId, ch.playerId?.let(names::get), ch.dndBeyondUrl) }
         val claimed = characters.filter { it.playerId != null }.associate { it.playerId!! to it.id }
-        val playerDto = { p: PlayerRow -> PlayerDto(p.id, p.name, p.status, claimed[p.id]) }
+        val playedNpc = npcs.filter { it.playerId != null }.associate { it.playerId!! to it.id }
+        val playerDto = { p: PlayerRow -> PlayerDto(p.id, p.name, p.status, claimed[p.id], playedNpc[p.id]) }
+        val targetName = { r: SwitchRequestRow ->
+            when (r.kind) {
+                SeatKind.CHARACTER -> characters.find { it.id == r.targetId }?.name
+                SeatKind.NPC -> npcs.find { it.id == r.targetId }?.name
+            }
+        }
+        val requestDto = { r: SwitchRequestRow -> targetName(r)?.let { SwitchRequestDto(r.id, r.playerId, names[r.playerId] ?: "?", r.kind, r.targetId, it) } }
+        val requests = repo.switchRequests(campaignId)
 
         if (session.isDm(req, campaignId)) {
             val templates = repo.templates(campaignId).map { TemplateDto(it.id, it.name, it.portraitKey, it.ac, it.maxHp) }
             return CampaignView(c.id, c.name, "DM", c.joinCode, players.map(playerDto), characters.map(toDto), me = null, templates = templates,
                 encounters = encounters.campaignEncounters(campaignId), dmLinkMade = repo.hasDmLink(campaignId), dmDevices = repo.dmDeviceCount(campaignId),
-                npcs = repo.npcs(campaignId).map(::npcDto))
+                npcs = npcs.map { npcDto(it, names) }, switchRequests = requests.mapNotNull(requestDto))
         }
         val me = session.player(req, campaignId) ?: throw session.notInCampaign(req, campaignId)
         if (me.status == PlayerStatus.REMOVED) throw NotSignedIn("The DM removed you from this campaign. Ask for the link again.")
-        val meDto = PlayerDto(me.id, me.name, me.status, claimed[me.id])
-        val visibleCharacters = if (me.status == PlayerStatus.APPROVED) characters.map(toDto) else emptyList()
-        val fights = if (me.status == PlayerStatus.APPROVED) encounters.campaignEncounters(campaignId).filter { it.status.running } else emptyList()
-        return CampaignView(c.id, c.name, "PLAYER", null, listOf(meDto), visibleCharacters, meDto, encounters = fights)
+        val meDto = PlayerDto(me.id, me.name, me.status, claimed[me.id], playedNpc[me.id])
+        if (me.status != PlayerStatus.APPROVED) return CampaignView(c.id, c.name, "PLAYER", null, listOf(meDto), emptyList(), meDto)
+        // A player sees the NPCs they may pick and the one they play, never the rest (NPCs can be secret).
+        val playable = npcs.filter { it.playerId == me.id || (it.pickable && it.playerId == null) }.map {
+            val mine = it.playerId == me.id
+            val stats = mine && it.playerSeesStats
+            PlayerNpcDto(it.id, it.name, it.portraitKey, mine, it.ac.takeIf { stats }, it.hp.takeIf { stats }, it.maxHp.takeIf { stats })
+        }
+        val fights = encounters.campaignEncounters(campaignId).filter { it.status.running }
+        return CampaignView(c.id, c.name, "PLAYER", null, listOf(meDto), characters.map(toDto), meDto, encounters = fights,
+            switchRequests = requests.filter { it.playerId == me.id }.mapNotNull(requestDto), playableNpcs = playable)
     }
 
     /** Campaigns this browser belongs to, for the home page. */
@@ -212,9 +229,11 @@ class CampaignService(
         repo.updateCharacter(id, validate(body, hp, campaignId), body.portraitKey, body.ac, body.maxHp, hp)
     }
 
+    @Transactional
     fun deleteCharacter(req: HttpServletRequest, campaignId: UUID, id: UUID) {
         requireDm(req, campaignId)
         characterOr404(campaignId, id)
+        repo.deleteSwitchRequestsFor(id)
         repo.deleteCharacter(id)
     }
 
@@ -226,7 +245,8 @@ class CampaignService(
 
     // ---------- NPCs (DM only) ----------
 
-    private fun npcDto(n: NpcRow) = NpcDto(n.id, n.name, n.portraitKey, n.ac, n.hp, n.maxHp, n.statsVisible)
+    private fun npcDto(n: NpcRow, names: Map<UUID, String>) =
+        NpcDto(n.id, n.name, n.portraitKey, n.ac, n.hp, n.maxHp, n.statsVisible, n.pickable, n.playerSeesStats, n.playerId, n.playerId?.let(names::get))
 
     private fun validNpc(body: NpcRequest, hp: Int, campaignId: UUID): String {
         checkPortrait(body.portraitKey, campaignId)
@@ -240,21 +260,44 @@ class CampaignService(
         requireDm(req, campaignId)
         val hp = body.hp ?: body.maxHp
         val name = validNpc(body, hp, campaignId)
-        val id = repo.createNpc(campaignId, name, body.portraitKey, body.ac, body.maxHp, hp, body.statsVisible)
-        return NpcDto(id, name, body.portraitKey, body.ac, hp, body.maxHp, body.statsVisible)
+        val id = repo.createNpc(campaignId, name, body.portraitKey, body.ac, body.maxHp, hp, body.statsVisible, body.pickable, body.playerSeesStats)
+        return NpcDto(id, name, body.portraitKey, body.ac, hp, body.maxHp, body.statsVisible, body.pickable, body.playerSeesStats)
     }
 
     fun updateNpc(req: HttpServletRequest, campaignId: UUID, id: UUID, body: NpcRequest) {
         requireDm(req, campaignId)
         val existing = repo.npc(campaignId, id) ?: throw NotFound("No such NPC.")
         val hp = body.hp ?: minOf(existing.hp, body.maxHp)
-        repo.updateNpc(id, validNpc(body, hp, campaignId), body.portraitKey, body.ac, body.maxHp, hp, body.statsVisible)
+        repo.updateNpc(id, validNpc(body, hp, campaignId), body.portraitKey, body.ac, body.maxHp, hp, body.statsVisible, body.pickable, body.playerSeesStats)
     }
 
+    @Transactional
     fun deleteNpc(req: HttpServletRequest, campaignId: UUID, id: UUID) {
         requireDm(req, campaignId)
         repo.npc(campaignId, id) ?: throw NotFound("No such NPC.")
+        repo.deleteSwitchRequestsFor(id)
         repo.deleteNpc(id)
+    }
+
+    fun unassignNpc(req: HttpServletRequest, campaignId: UUID, id: UUID) {
+        requireDm(req, campaignId)
+        repo.npc(campaignId, id) ?: throw NotFound("No such NPC.")
+        repo.unassignNpc(id)
+    }
+
+    /**
+     * The DM, or the player who plays the NPC, sets its current HP. Its player only if the DM lets them see
+     * its HP: you can't sensibly change a number you're not allowed to know.
+     */
+    fun setNpcHp(req: HttpServletRequest, campaignId: UUID, id: UUID, hp: Int) {
+        val npc = repo.npc(campaignId, id) ?: throw NotFound("No such NPC.")
+        if (!session.isDm(req, campaignId)) {
+            val me = approvedPlayer(req, campaignId)
+            if (npc.playerId != me.id) throw Forbidden("You can only change your own NPC's HP.")
+            if (!npc.playerSeesStats) throw Forbidden("The DM keeps this NPC's HP to themselves.")
+        }
+        if (hp !in 0..npc.maxHp) throw BadRequest("HP must be between 0 and ${npc.maxHp}.")
+        repo.setNpcHp(id, hp)
     }
 
     // ---------- monster templates (DM only) ----------
@@ -285,13 +328,90 @@ class CampaignService(
         repo.deleteTemplate(id)
     }
 
-    /** A player picks their character, once. Only the DM can change it afterwards (unassign). */
+    // ---------- seats: what each player plays ----------
+    //
+    // A player has one seat: a character, or an NPC the DM lets players pick. The first pick is theirs to make;
+    // after that, changing needs the DM (a switch request). Every change locks the player's row first, so two
+    // requests at once can't give someone two seats.
+
+    /** What the player plays now, for messages; null if they haven't picked yet. */
+    private fun seatName(playerId: UUID): String? = repo.characterOf(playerId)?.name ?: repo.npcOf(playerId)?.name
+
+    private fun requireNoSeat(playerId: UUID) {
+        seatName(playerId)?.let { throw Conflict("You already play $it. Use Switch to ask the DM for someone else.") }
+    }
+
+    /** A player's first pick: a character. */
     @Transactional
     fun claim(req: HttpServletRequest, campaignId: UUID, id: UUID) {
         val me = approvedPlayer(req, campaignId)
         characterOr404(campaignId, id)
-        if (repo.characterOf(me.id) != null) throw Conflict("You've already chosen your character. Ask the DM if you need to change it.")
+        repo.lockPlayer(me.id)
+        requireNoSeat(me.id)
         if (!repo.claim(id, me.id)) throw Conflict("Someone else just chose that character. Pick another.")
+    }
+
+    /** NPCs the DM hasn't made pickable look the same as ones that don't exist, so their names stay secret. */
+    private fun pickableNpcOr404(campaignId: UUID, id: UUID) =
+        repo.npc(campaignId, id)?.takeIf { it.pickable } ?: throw NotFound("No such NPC.")
+
+    /** A player's first pick: an NPC the DM lets players pick. */
+    @Transactional
+    fun claimNpc(req: HttpServletRequest, campaignId: UUID, id: UUID) {
+        val me = approvedPlayer(req, campaignId)
+        pickableNpcOr404(campaignId, id)
+        repo.lockPlayer(me.id)
+        requireNoSeat(me.id)
+        if (!repo.claimNpc(id, me.id)) throw Conflict("Someone else just chose that NPC. Pick another.")
+    }
+
+    /** A player asks the DM to switch to another free character, or a pickable NPC. Replaces any earlier request. */
+    @Transactional
+    fun requestSwitch(req: HttpServletRequest, campaignId: UUID, body: SwitchRequestBody) {
+        val me = approvedPlayer(req, campaignId)
+        repo.lockPlayer(me.id)
+        if (seatName(me.id) == null) throw BadRequest("You haven't picked anyone yet, so just pick.")
+        val (name, playerId) = when (body.kind) {
+            SeatKind.CHARACTER -> characterOr404(campaignId, body.targetId).let { it.name to it.playerId }
+            SeatKind.NPC -> pickableNpcOr404(campaignId, body.targetId).let { it.name to it.playerId }
+        }
+        if (playerId == me.id) throw BadRequest("You already play $name.")
+        if (playerId != null) throw Conflict("Someone else plays $name.")
+        repo.saveSwitchRequest(campaignId, me.id, body.kind, body.targetId)
+    }
+
+    fun cancelSwitch(req: HttpServletRequest, campaignId: UUID) {
+        repo.deleteSwitchRequestOf(approvedPlayer(req, campaignId).id)
+    }
+
+    private fun switchRequestOr404(campaignId: UUID, id: UUID) = repo.switchRequest(campaignId, id) ?: throw NotFound("That request is gone.")
+
+    /**
+     * The DM approves a switch: in one transaction the player lets go of their seat and takes the new one.
+     * If the new one was taken (or deleted) in the meantime, nothing changes and the DM is told; they can deny it.
+     * A fight that's already running keeps whoever was in it; the switch shows from the next fight.
+     */
+    @Transactional
+    fun approveSwitch(req: HttpServletRequest, campaignId: UUID, id: UUID) {
+        requireDm(req, campaignId)
+        val r = switchRequestOr404(campaignId, id)
+        repo.lockPlayer(r.playerId)
+        repo.releaseSeat(r.playerId)
+        val ok = when (r.kind) {
+            SeatKind.CHARACTER -> repo.character(campaignId, r.targetId)?.let { repo.claim(it.id, r.playerId) }
+            SeatKind.NPC -> repo.npc(campaignId, r.targetId)?.let { repo.claimNpc(it.id, r.playerId) }
+        }
+        // Throwing rolls the transaction back, so the player keeps their old seat.
+        when (ok) {
+            null -> throw Conflict("That ${r.kind.name.lowercase()} no longer exists. Deny the request.")
+            false -> throw Conflict("Someone else plays them now. Deny the request, or free them first.")
+            true -> repo.deleteSwitchRequest(r.id)
+        }
+    }
+
+    fun denySwitch(req: HttpServletRequest, campaignId: UUID, id: UUID) {
+        requireDm(req, campaignId)
+        repo.deleteSwitchRequest(switchRequestOr404(campaignId, id).id)
     }
 
     /** The DM may change any character; a player only their own. */

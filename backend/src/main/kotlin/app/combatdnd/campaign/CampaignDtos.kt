@@ -34,7 +34,14 @@ data class NpcRequest(
     val portraitKey: String? = null,
     /** Whether players see its AC and HP on the tracker. */
     val statsVisible: Boolean = false,
+    /** Players may pick it to play instead of their character. */
+    val pickable: Boolean = false,
+    /** The player who plays it sees its AC and HP (separate from statsVisible, which is for everyone else). */
+    val playerSeesStats: Boolean = false,
 )
+
+/** Ask the DM to switch to another character or NPC. */
+data class SwitchRequestBody(val kind: SeatKind, val targetId: UUID)
 
 data class TemplateRequest(val name: String, val ac: Int, val maxHp: Int, val portraitKey: String? = null)
 
@@ -52,7 +59,8 @@ data class JoinCode(val joinCode: String)
 
 data class MyCampaign(val id: UUID, val name: String, val role: String)
 
-data class PlayerDto(val id: UUID, val name: String, val status: PlayerStatus, val characterId: UUID?)
+/** What a player plays: `characterId` or `npcId` (never both), or neither yet. */
+data class PlayerDto(val id: UUID, val name: String, val status: PlayerStatus, val characterId: UUID?, val npcId: UUID? = null)
 
 data class CharacterDto(
     val id: UUID,
@@ -75,7 +83,28 @@ data class NpcDto(
     val hp: Int,
     val maxHp: Int,
     val statsVisible: Boolean,
+    val pickable: Boolean = false,
+    val playerSeesStats: Boolean = false,
+    val playerId: UUID? = null,
+    val playerName: String? = null,
 )
+
+/**
+ * An NPC as a player sees it on the campaign page: the ones they may pick, and the one they play.
+ * AC and HP are only filled in for their own NPC, and only if the DM lets its player see them.
+ */
+data class PlayerNpcDto(
+    val id: UUID,
+    val name: String,
+    val portraitKey: String?,
+    val mine: Boolean,
+    val ac: Int? = null,
+    val hp: Int? = null,
+    val maxHp: Int? = null,
+)
+
+/** A waiting switch request. `targetName` is what the player wants to play next. */
+data class SwitchRequestDto(val id: UUID, val playerId: UUID, val playerName: String, val kind: SeatKind, val targetId: UUID, val targetName: String)
 
 data class TemplateDto(val id: UUID, val name: String, val portraitKey: String?, val ac: Int, val maxHp: Int)
 
@@ -98,6 +127,10 @@ data class CampaignView(
     val dmDevices: Int = 0,
     /** DM only: NPCs can be secret, so players don't get the list. */
     val npcs: List<NpcDto> = emptyList(),
+    /** DM: every waiting switch request. A player: their own, if any. */
+    val switchRequests: List<SwitchRequestDto> = emptyList(),
+    /** Players only: the NPCs they may pick (free and pickable), plus the one they play. */
+    val playableNpcs: List<PlayerNpcDto> = emptyList(),
 )
 
 /** The DM sign-in link's secret, shown once. The page builds the URL `/dm/<code>`. */

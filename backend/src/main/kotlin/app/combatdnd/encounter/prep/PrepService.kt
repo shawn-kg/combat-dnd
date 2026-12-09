@@ -133,7 +133,8 @@ class PrepService(
                     id = CombatantId(it.id.toString()),
                     name = it.name,
                     side = Side.NPC,
-                    controller = Controller.Dm,
+                    // A player may play an NPC (instead of their character); otherwise the DM runs it.
+                    controller = it.playerId?.let { p -> Controller.Player(PlayerId(p.toString())) } ?: Controller.Dm,
                     initiative = 0,
                     ac = it.ac,
                     hp = it.hp,
@@ -141,6 +142,7 @@ class PrepService(
                     portraitKey = it.portraitKey,
                     hidden = hidden,
                     statsVisible = it.statsVisible,
+                    playerSeesStats = it.playerSeesStats,
                 )
             }
         }
