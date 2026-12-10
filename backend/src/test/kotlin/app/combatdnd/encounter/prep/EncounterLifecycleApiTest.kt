@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
  * An encounter from prep to the end of the fight, over real HTTP with each browser keeping its own cookies.
  * Needs Postgres, so it only runs with RUN_DB_TESTS=true (CI provides one).
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["combat.join-limit=1000"])
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["combat.join-limit=1000", "combat.status-countdown-ms=400"])
 @ActiveProfiles("dev")
 @EnabledIfEnvironmentVariable(named = "RUN_DB_TESTS", matches = "true")
 class EncounterLifecycleApiTest(@Autowired private val env: Environment, @Autowired private val json: ObjectMapper) {
@@ -294,5 +294,44 @@ class EncounterLifecycleApiTest(@Autowired private val env: Environment, @Autowi
         assertEquals(spy, t.dm.read("/api/encounters/$enc/state").get("currentId").asString())
         jordan.ok("POST", "/api/encounters/$enc/commands", """{"type":"LogAttack","attackerId":"$spy","targetId":"$goblin","hit":true,"damage":3}""")
         assertEquals(4, t.dm.read("/api/encounters/$enc/state").combatant("Goblin").get("hp").asInt())
+    }
+
+    @Test
+    fun `statuses - a request the DM doesn't answer is allowed when the countdown runs out, and exhaustion carries over`() {
+        val t = Table()
+        t.dm.call("PATCH", "/api/campaigns/${t.id}/characters/${t.lyra}/exhaustion", """{"level":1}""").also { assertEquals(204, it.statusCode()) }
+        val enc = t.dm.ok("POST", "/api/campaigns/${t.id}/encounters", """{"name":"Ambush"}""")!!.get("id").asString()
+        t.dm.ok("PUT", "/api/encounters/$enc/prep", """{"name":"Ambush","enemies":[{"templateId":"${t.goblin}","count":1}]}""")
+        t.dm.ok("POST", "/api/encounters/$enc/start")
+        fun lyra(b: Browser) = b.read("/api/encounters/$enc/state").combatant("Lyra")
+        fun statuses(b: Browser) = lyra(b).get("statuses").toList().associate { it.get("status").asString() to it.get("level").asInt() }
+        assertEquals(mapOf("EXHAUSTION" to 1), statuses(t.player)) // from the last fight
+
+        // Sam asks for advantage: it waits, the DM sees the request, and it's allowed once the countdown (400 ms in tests) runs out.
+        t.player.ok("POST", "/api/encounters/$enc/commands", """{"type":"SetStatus","id":"${t.lyra}","status":"ADVANTAGE_NEXT_ATTACK"}""")
+        assertEquals(mapOf("EXHAUSTION" to 1), statuses(t.player))
+        val request = t.dm.read("/api/encounters/$enc/state").get("statusRequests").single()
+        assertEquals("Advantage on next attack", request.get("label").asString())
+        assertEquals("Lyra", request.get("combatantName").asString())
+        val deadline = System.currentTimeMillis() + 5000
+        while (statuses(t.player)["ADVANTAGE_NEXT_ATTACK"] == null && System.currentTimeMillis() < deadline) Thread.sleep(100)
+        assertEquals(1, statuses(t.player)["ADVANTAGE_NEXT_ATTACK"])
+        assertEquals(0, t.dm.read("/api/encounters/$enc/state").get("statusRequests").size())
+
+        // Answered by the DM before time's up: that answer stands.
+        t.player.ok("POST", "/api/encounters/$enc/commands", """{"type":"SetStatus","id":"${t.lyra}","status":"INVISIBLE"}""")
+        val id = t.dm.read("/api/encounters/$enc/state").get("statusRequests").single().get("id").asString()
+        t.dm.ok("POST", "/api/encounters/$enc/commands", """{"type":"AnswerStatusRequest","requestId":"$id","allow":false}""")
+        Thread.sleep(700)
+        assertEquals(null, statuses(t.player)["INVISIBLE"])
+        assertEquals(403, t.player.post("/api/encounters/$enc/commands", """{"type":"SetStatus","id":"${t.lyra}","status":"FLANKED"}""").statusCode())
+
+        // Exhaustion goes up in the fight and is saved at the end; nothing else carries over.
+        t.player.ok("POST", "/api/encounters/$enc/commands", """{"type":"SetStatus","id":"${t.lyra}","status":"EXHAUSTION","level":2}""")
+        t.dm.ok("POST", "/api/encounters/$enc/end")
+        assertEquals(2, t.dm.read("/api/campaigns/${t.id}").get("characters").first { it.get("id").asString() == t.lyra }.get("exhaustion").asInt())
+        val transcript = t.dm.call("GET", "/api/encounters/$enc/transcript?format=md").body()
+        assertTrue(transcript.contains("Allowed (the DM didn’t answer in time): Lyra gets advantage on next attack"), transcript)
+        assertTrue(transcript.contains("The DM said no to Lyra’s invisible"), transcript)
     }
 }

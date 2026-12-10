@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
  * The tracker API over real HTTP and Postgres. Needs a database (see application.yml's DATABASE_URL),
  * so it only runs with RUN_DB_TESTS=true. CI provides a Postgres service.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["combat.join-limit=1000"])
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["combat.join-limit=1000", "combat.status-countdown-ms=400"])
 @ActiveProfiles("dev")
 @EnabledIfEnvironmentVariable(named = "RUN_DB_TESTS", matches = "true")
 class EncounterApiTest(
@@ -118,7 +118,9 @@ class EncounterApiTest(
         assertEquals(403, notYourTurn.statusCode())
         assertEquals("You can log attacks on your own turn.", json.readTree(notYourTurn.body()).get("message").asString())
 
-        assertEquals(403, command(id, lyra, """{"type":"EditCombatant","id":"lyra","ac":20}""").statusCode())
+        assertEquals(403, command(id, lyra, """{"type":"EditCombatant","id":"lyra","initiative":20}""").statusCode())
+        assertEquals(403, command(id, lyra, """{"type":"EditCombatant","id":"boss","ac":10}""").statusCode())
+        assertEquals(200, command(id, lyra, """{"type":"EditCombatant","id":"lyra","ac":20}""").statusCode()) // own AC is fine
         assertEquals(200, command(id, lyra, """{"type":"EditCombatant","id":"lyra","hp":20}""").statusCode())
         assertEquals(403, post("/api/encounters/$id/undo", lyra, "").statusCode())
     }

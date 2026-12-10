@@ -26,6 +26,8 @@ data class NpcRow(
     val pickable: Boolean = false,
     /** Its player sees its AC and HP (the rest of the party goes by statsVisible). */
     val playerSeesStats: Boolean = false,
+    /** 0 to 6; carries over between fights like HP. */
+    val exhaustion: Int = 0,
 )
 
 enum class SeatKind { CHARACTER, NPC }
@@ -43,6 +45,8 @@ data class CharacterRow(
     val maxHp: Int,
     val hp: Int,
     val dndBeyondUrl: String? = null,
+    /** 0 to 6; carries over between fights like HP. */
+    val exhaustion: Int = 0,
 )
 
 @Repository
@@ -143,7 +147,7 @@ class CampaignRepository(private val jdbc: JdbcClient) {
 
     // ---------- characters ----------
 
-    private val characterCols = "id, campaign_id, player_id, name, portrait_key, ac, max_hp, current_hp, dndbeyond_url"
+    private val characterCols = "id, campaign_id, player_id, name, portrait_key, ac, max_hp, current_hp, dndbeyond_url, exhaustion"
 
     fun characters(campaignId: UUID): List<CharacterRow> =
         jdbc.sql("select $characterCols from character where campaign_id = ? order by name").param(campaignId).query(::characterRow).list()
@@ -167,6 +171,14 @@ class CampaignRepository(private val jdbc: JdbcClient) {
 
     fun setHp(id: UUID, hp: Int) {
         jdbc.sql("update character set current_hp = ? where id = ?").params(hp, id).update()
+    }
+
+    fun setStats(id: UUID, ac: Int, maxHp: Int, hp: Int) {
+        jdbc.sql("update character set ac = ?, max_hp = ?, current_hp = ? where id = ?").params(ac, maxHp, hp, id).update()
+    }
+
+    fun setExhaustion(id: UUID, level: Int) {
+        jdbc.sql("update character set exhaustion = ? where id = ?").params(level, id).update()
     }
 
     fun setDndBeyondUrl(id: UUID, url: String?) {
@@ -193,7 +205,7 @@ class CampaignRepository(private val jdbc: JdbcClient) {
 
     // ---------- NPCs ----------
 
-    private val npcCols = "id, name, portrait_key, ac, max_hp, current_hp, stats_visible, player_id, pickable, player_sees_stats"
+    private val npcCols = "id, name, portrait_key, ac, max_hp, current_hp, stats_visible, player_id, pickable, player_sees_stats, exhaustion"
 
     fun npcs(campaignId: UUID): List<NpcRow> =
         jdbc.sql("select $npcCols from npc where campaign_id = ? order by name").param(campaignId).query(::npcRow).list()
@@ -216,6 +228,14 @@ class CampaignRepository(private val jdbc: JdbcClient) {
 
     fun setNpcHp(id: UUID, hp: Int) {
         jdbc.sql("update npc set current_hp = ? where id = ?").params(hp, id).update()
+    }
+
+    fun setNpcStats(id: UUID, ac: Int, maxHp: Int, hp: Int) {
+        jdbc.sql("update npc set ac = ?, max_hp = ?, current_hp = ? where id = ?").params(ac, maxHp, hp, id).update()
+    }
+
+    fun setNpcExhaustion(id: UUID, level: Int) {
+        jdbc.sql("update npc set exhaustion = ? where id = ?").params(level, id).update()
     }
 
     /** Claims only if the NPC is still free; false when someone got there first. Whether it's pickable is checked by the caller. */
@@ -272,6 +292,7 @@ class CampaignRepository(private val jdbc: JdbcClient) {
         rs.getObject("id", UUID::class.java), rs.getString("name"), rs.getString("portrait_key"),
         rs.getInt("ac"), rs.getInt("max_hp"), rs.getInt("current_hp"), rs.getBoolean("stats_visible"),
         rs.getObject("player_id", UUID::class.java), rs.getBoolean("pickable"), rs.getBoolean("player_sees_stats"),
+        rs.getInt("exhaustion"),
     )
 
     // ---------- monster templates ----------
@@ -312,5 +333,6 @@ class CampaignRepository(private val jdbc: JdbcClient) {
         maxHp = rs.getInt("max_hp"),
         hp = rs.getInt("current_hp"),
         dndBeyondUrl = rs.getString("dndbeyond_url"),
+        exhaustion = rs.getInt("exhaustion"),
     )
 }

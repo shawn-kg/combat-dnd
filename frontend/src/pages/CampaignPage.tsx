@@ -484,6 +484,7 @@ function Characters({ c }: { c: CampaignView }) {
               <span className="muted small num">
                 AC {ch.ac} · {ch.hp}/{ch.maxHp} HP
               </span>
+              <ExhaustionStepper campaignId={c.id} path={`characters/${ch.id}`} name={ch.name} level={ch.exhaustion} />
               <span className="small">{ch.playerName ? `Played by ${ch.playerName}` : <span className="muted">Not claimed yet</span>}</span>
               <DndBeyondLink url={ch.dndBeyondUrl} className="small" />
               <span className="spacer" />
@@ -628,6 +629,7 @@ function Npcs({ c }: { c: CampaignView }) {
               <span className="muted small num">
                 AC {n.ac} · {n.hp}/{n.maxHp} HP
               </span>
+              <ExhaustionStepper campaignId={c.id} path={`npcs/${n.id}`} name={n.name} level={n.exhaustion} />
               <label className="small" title="Whether players see this NPC's AC and HP on the tracker">
                 <input
                   type="checkbox"
@@ -1028,9 +1030,11 @@ function MyNpc({ c, npc }: { c: CampaignView; npc: PlayerNpcDto }) {
           <div className="name-lg">
             {npc.name} <span className="tag">NPC</span> <span className="tag you">You</span>
           </div>
-          <div className="muted small">
-            {known ? `AC ${npc.ac} · set by the DM` : 'The DM keeps this NPC’s AC and HP to themselves. The party can’t see them either.'}
-          </div>
+          {known ? (
+            <MyStats campaignId={c.id} path={`npcs/${npc.id}`} ac={npc.ac!} maxHp={npc.maxHp!} exhaustion={npc.exhaustion} />
+          ) : (
+            <div className="muted small">The DM keeps this NPC’s AC and HP to themselves. The party can’t see them either.</div>
+          )}
         </div>
         {known && (
           <form
@@ -1082,7 +1086,7 @@ function MyCharacter({ c, ch }: { c: CampaignView; ch: CharacterDto }) {
           <div className="name-lg">
             {ch.name} <span className="tag you">You</span>
           </div>
-          <div className="muted small">AC {ch.ac} · set by the DM</div>
+          <MyStats campaignId={c.id} path={`characters/${ch.id}`} ac={ch.ac} maxHp={ch.maxHp} exhaustion={ch.exhaustion} />
           <div className="hpbar-lg">
             <i className={level} style={{ width: `${pct}%` }} />
           </div>
@@ -1110,5 +1114,69 @@ function MyCharacter({ c, ch }: { c: CampaignView; ch: CharacterDto }) {
       </p>
       <DndBeyondField campaignId={c.id} ch={ch} />
     </section>
+  )
+}
+
+/**
+ * A player's own AC and max HP (after a level-up, or a new shield), with an Edit button. Exhaustion is shown
+ * but set by the DM between fights; in a fight it's a status on the tracker.
+ */
+function MyStats({ campaignId, path, ac, maxHp, exhaustion }: { campaignId: string; path: string; ac: number; maxHp: number; exhaustion: number }) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState({ ac: '', maxHp: '' })
+  const save = useCampaignAction(campaignId, (body: { ac: number; maxHp: number }) => api('PATCH', `/campaigns/${campaignId}/${path}/stats`, body))
+  if (!editing) {
+    return (
+      <div className="muted small lrow">
+        <span className="num">
+          AC {ac} · max HP {maxHp}
+          {exhaustion > 0 && ` · Exhaustion ${exhaustion}`}
+        </span>
+        <button
+          className="btn small"
+          onClick={() => {
+            setDraft({ ac: String(ac), maxHp: String(maxHp) })
+            setEditing(true)
+          }}
+        >
+          Edit
+        </button>
+      </div>
+    )
+  }
+  return (
+    <form
+      className="lrow"
+      onSubmit={(e) => {
+        e.preventDefault()
+        save.mutate({ ac: Number(draft.ac), maxHp: Number(draft.maxHp) }, { onSuccess: () => setEditing(false) })
+      }}
+    >
+      <input className="field n" type="number" aria-label="Your AC" placeholder="AC" value={draft.ac} onChange={(e) => setDraft({ ...draft, ac: e.target.value })} />
+      <input className="field n" type="number" aria-label="Your max HP" placeholder="Max HP" value={draft.maxHp} onChange={(e) => setDraft({ ...draft, maxHp: e.target.value })} />
+      <button className="btn small primary" disabled={save.isPending}>
+        Save
+      </button>
+      <button type="button" className="btn small" onClick={() => setEditing(false)}>
+        Cancel
+      </button>
+      {save.error && <span className="err">{(save.error as ApiError).message}</span>}
+    </form>
+  )
+}
+
+/** DM only: exhaustion between fights (a long rest takes one level off). In a fight it's a status on the tracker. */
+function ExhaustionStepper({ campaignId, path, name, level }: { campaignId: string; path: string; name: string; level: number }) {
+  const set = useCampaignAction(campaignId, (next: number) => api('PATCH', `/campaigns/${campaignId}/${path}/exhaustion`, { level: next }))
+  return (
+    <span className="small lrow exhaustion" title="Carries over between fights. A long rest takes one level off.">
+      Exhaustion <b className="num">{level}</b>
+      <button className="btn small" aria-label={`Lower ${name}’s exhaustion`} disabled={level === 0 || set.isPending} onClick={() => set.mutate(level - 1)}>
+        −
+      </button>
+      <button className="btn small" aria-label={`Raise ${name}’s exhaustion`} disabled={level >= 6 || set.isPending} onClick={() => set.mutate(level + 1)}>
+        +
+      </button>
+    </span>
   )
 }

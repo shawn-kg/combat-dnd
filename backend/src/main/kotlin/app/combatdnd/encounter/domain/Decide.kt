@@ -19,8 +19,13 @@ private const val DM_ONLY = "Only the DM can do that."
  * The DM may do anything, except log an attack for someone at 0 HP (nobody can). A player may log attacks for their own character during its turn,
  * fix their own entries from that turn, end their own turn, set their own character's HP at any time,
  * and roll their own initiative before round 1 begins.
+ *
+ * `now` (epoch millis) and `countdownMillis` only set when a status request's countdown runs out.
  */
-fun decide(state: EncounterState, cmd: Command, actor: Actor): Decision {
+
+/** How long the DM has to answer a player's status request before it's allowed. */
+const val STATUS_REQUEST_MILLIS = 10_000L
+fun decide(state: EncounterState, cmd: Command, actor: Actor, now: Long = 0, countdownMillis: Long = STATUS_REQUEST_MILLIS): Decision {
     val isDm = actor == Actor.Dm
     return when (cmd) {
         is Command.LogAttack -> {
@@ -34,15 +39,19 @@ fun decide(state: EncounterState, cmd: Command, actor: Actor): Decision {
                 attacker.hp == 0 -> invalid("${attacker.name} is at 0 HP and can't attack. Heal them above 0 first.")
                 target.id == attacker.id -> invalid("Pick someone other than yourself.")
                 cmd.damage < 0 -> invalid("Damage can't be negative.")
-                else -> ok(
-                    Event.AttackLogged(
-                        id = state.nextAttackId(),
-                        round = state.round,
-                        attackerId = attacker.id,
-                        targetId = target.id,
-                        hit = cmd.hit,
-                        damage = if (cmd.hit) cmd.damage else 0,
-                    ),
+                else -> Decision.Accepted(
+                    listOf(
+                        Event.AttackLogged(
+                            id = state.nextAttackId(),
+                            round = state.round,
+                            attackerId = attacker.id,
+                            targetId = target.id,
+                            hit = cmd.hit,
+                            damage = if (cmd.hit) cmd.damage else 0,
+                        ),
+                    ) +
+                        // Advantage or disadvantage "on next attack" is used up by this one.
+                        attacker.statuses.keys.filter { it.nextAttackOnly }.map { Event.StatusSet(attacker.id, it, 0, used = true) },
                 )
             }
         }
@@ -117,12 +126,13 @@ fun decide(state: EncounterState, cmd: Command, actor: Actor): Decision {
         is Command.EditCombatant -> {
             val c = state.combatants[cmd.id]
             val maxHp = cmd.maxHp ?: c?.maxHp ?: 0
-            // Players may set their own character's HP, and nothing else.
-            val onlyHp = cmd.hp != null && listOf(cmd.name, cmd.portraitKey, cmd.initiative, cmd.ac, cmd.maxHp, cmd.statsVisible).all { it == null }
+            // Players may set their own HP, AC and max HP, and nothing else.
+            val onlyStats = listOf(cmd.hp, cmd.ac, cmd.maxHp).any { it != null } &&
+                listOf(cmd.name, cmd.portraitKey, cmd.initiative, cmd.statsVisible).all { it == null }
             when {
                 c == null -> invalid("Unknown combatant.")
                 !isDm && !actor.controls(c) -> forbidden(DM_ONLY)
-                !isDm && !onlyHp -> forbidden("You can change your own HP. Ask the DM for anything else.")
+                !isDm && !onlyStats -> forbidden("You can change your own HP, AC and max HP. Ask the DM for anything else.")
                 !isDm && c.side == Side.NPC && !c.statsVisible && !c.playerSeesStats -> forbidden("The DM keeps this NPC's HP to themselves.")
                 cmd.name != null && cmd.name.isBlank() -> invalid("Give it a name.")
                 maxHp <= 0 -> invalid("Max HP must be above 0.")
@@ -146,6 +156,40 @@ fun decide(state: EncounterState, cmd: Command, actor: Actor): Decision {
             cmd.initiatives.isEmpty() -> invalid("Enter at least one initiative.")
             cmd.initiatives.keys.any { it !in state.combatants } -> invalid("Unknown combatant.")
             else -> ok(Event.InitiativesSet(cmd.initiatives))
+        }
+
+        is Command.SetStatus -> {
+            val c = state.combatants[cmd.id] ?: return invalid("Unknown combatant.")
+            val from = c.statuses[cmd.status] ?: 0
+            when {
+                !actor.controls(c) -> forbidden("You can only change your own statuses.")
+                !isDm && cmd.status.dmOnly -> forbidden("Only the DM can set ${cmd.status.label.lowercase()}.")
+                cmd.level !in 0..cmd.status.maxLevel -> invalid(
+                    if (cmd.status.maxLevel > 1) "${cmd.status.label} goes from 0 to ${cmd.status.maxLevel}." else "Turn it on (1) or off (0).",
+                )
+                cmd.level == from -> invalid(if (from == 0) "${c.name} isn't ${cmd.status.label.lowercase()}." else "Already set.")
+                // A player's change that helps them waits for the DM (allowed if the DM doesn't answer in time).
+                !isDm && cmd.status.helpsToGo(from, cmd.level) -> when {
+                    state.statusRequests.any { !it.answered && it.combatantId == c.id && it.status == cmd.status } ->
+                        invalid("Already waiting for the DM on that one.")
+                    else -> ok(
+                        Event.StatusRequested(
+                            state.nextStatusRequestId(), c.id, cmd.status, cmd.level,
+                            (actor as Actor.Player).id, now + countdownMillis,
+                        ),
+                    )
+                }
+                else -> ok(Event.StatusSet(c.id, cmd.status, cmd.level))
+            }
+        }
+
+        is Command.AnswerStatusRequest -> {
+            val r = state.statusRequest(cmd.requestId) ?: return invalid("Unknown request.")
+            when {
+                !isDm -> forbidden(DM_ONLY)
+                r.answered -> invalid("That request has already been answered.")
+                else -> ok(Event.StatusRequestAnswered(r.id, cmd.allow, cmd.timedOut))
+            }
         }
 
         is Command.Reorder -> when {

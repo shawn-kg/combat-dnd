@@ -57,6 +57,15 @@ sealed interface Command {
      */
     data class RollInitiative(val id: CombatantId, val initiative: Int) : Command
 
+    /**
+     * Put a status on, change its level, or take it off (level 0). The DM may do this for anyone; a player for
+     * combatants they control, where a change that helps them becomes a request the DM answers instead.
+     */
+    data class SetStatus(val id: CombatantId, val status: Status, val level: Int = 1) : Command
+
+    /** DM only: allow or deny a player's status request. `timedOut` when the server allows it after the countdown. */
+    data class AnswerStatusRequest(val requestId: String, val allow: Boolean, val timedOut: Boolean = false) : Command
+
     /** Manual order, e.g. to break an initiative tie. Must list every combatant once. */
     data class Reorder(val order: List<CombatantId>) : Command
 }

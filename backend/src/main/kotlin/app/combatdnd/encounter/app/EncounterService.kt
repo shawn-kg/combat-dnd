@@ -16,6 +16,8 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -41,6 +43,8 @@ class EncounterService(
     private val repo: EncounterRepository,
     private val hub: EncounterHub,
     private val tx: TransactionTemplate,
+    /** How long the DM has to answer a player's status request. The API tests shorten it. */
+    @org.springframework.beans.factory.annotation.Value("\${combat.status-countdown-ms:10000}") private val countdownMillis: Long,
 ) {
     private class Loaded(val name: String, val campaignId: UUID, var status: EncounterStatus, var state: EncounterState, var revision: Long) {
         val header get() = Header(name, campaignId, status)
@@ -50,13 +54,44 @@ class EncounterService(
     }
 
     private val cache = ConcurrentHashMap<UUID, Loaded>()
+
+    /** The clock for status-request countdowns. Tests replace it. */
+    var now: () -> Long = System::currentTimeMillis
+
+    /** Runs the countdowns: when one runs out and the DM hasn't answered, the request is allowed. */
+    private val countdowns = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "status-countdown").apply { isDaemon = true } }
     private val locks = ConcurrentHashMap<UUID, ReentrantLock>()
 
     private fun <T> locked(id: UUID, block: () -> T): T = locks.computeIfAbsent(id) { ReentrantLock() }.withLock(block)
 
     private fun load(id: UUID): Loaded = cache[id] ?: run {
         val meta = repo.meta(id) ?: throw EncounterNotFound(id)
-        Loaded(meta.name, meta.campaignId, meta.status, replay(id), meta.version).also { cache[id] = it }
+        Loaded(meta.name, meta.campaignId, meta.status, replay(id), meta.version).also {
+            cache[id] = it
+            // After a restart the timers are gone: start them again (ones already overdue are settled right away).
+            it.state.statusRequests.filter { r -> !r.answered }.forEach { r -> scheduleAnswer(id, r.id, r.expiresAt) }
+        }
+    }
+
+    private fun scheduleAnswer(id: UUID, requestId: String, at: Long) {
+        countdowns.schedule({ answerIfUnanswered(id, requestId) }, maxOf(0, at - now()), TimeUnit.MILLISECONDS)
+    }
+
+    /**
+     * The countdown ran out: allow the request, unless the DM answered it, the fight is over, or it's no longer
+     * the same request (undo can free an id for a newer request, which has a later deadline and its own timer).
+     */
+    private fun answerIfUnanswered(id: UUID, requestId: String) {
+        try {
+            publish(id) { loaded ->
+                requireRunning(loaded)
+                val r = loaded.state.statusRequest(requestId)
+                if (r == null || r.answered || now() < r.expiresAt) throw CommandRejected(Reason.INVALID, "Nothing to answer.")
+                commit(id, loaded, Actor.Dm, decideOrThrow(loaded.state, Command.AnswerStatusRequest(requestId, allow = true, timedOut = true), Actor.Dm))
+            }
+        } catch (_: RuntimeException) {
+            // Already answered, the fight ended, or it was deleted: nothing to do.
+        }
     }
 
     private fun replay(id: UUID) = repo.events(id).fold(EMPTY_ENCOUNTER, ::evolve)
@@ -115,7 +150,7 @@ class EncounterService(
     }
 
     private fun decideOrThrow(state: EncounterState, command: Command, actor: Actor): List<Event> =
-        when (val d = decide(state, command, actor)) {
+        when (val d = decide(state, command, actor, now(), countdownMillis)) {
             is Decision.Rejected -> throw CommandRejected(d.reason, d.message)
             is Decision.Accepted -> d.events
         }
@@ -124,7 +159,10 @@ class EncounterService(
     fun handle(id: UUID, actor: Actor, command: Command, expectedVersion: Long?): Long = publish(id) { loaded ->
         requireRunning(loaded)
         if (expectedVersion != null && expectedVersion != loaded.revision) throw StaleVersion()
-        commit(id, loaded, actor, decideOrThrow(loaded.state, command, actor))
+        val events = decideOrThrow(loaded.state, command, actor)
+        commit(id, loaded, actor, events).also {
+            events.filterIsInstance<Event.StatusRequested>().forEach { r -> scheduleAnswer(id, r.requestId, r.expiresAt) }
+        }
     }
 
     /** DM only: reverses the last command (all of its events) by replaying the log without it. */

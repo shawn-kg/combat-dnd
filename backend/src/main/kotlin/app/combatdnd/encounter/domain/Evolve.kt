@@ -69,6 +69,20 @@ fun evolve(state: EncounterState, event: Event): EncounterState {
             if (event.initiative != null) edited.copy(order = sortByInitiative(edited)) else edited
         }
 
+        is Event.StatusSet -> state.update(event.id) { it.withStatus(event.status, event.level) }
+
+        is Event.StatusRequested -> state.copy(
+            statusRequests = state.statusRequests +
+                StatusRequest(event.requestId, event.id, event.status, event.level, event.playerId, event.expiresAt),
+        )
+
+        is Event.StatusRequestAnswered -> {
+            val r = state.statusRequest(event.requestId)!!
+            val answered = state.copy(statusRequests = state.statusRequests.map { if (it.id == r.id) it.copy(answered = true) else it })
+            // The combatant may have left the fight since; then there's nothing to change.
+            if (event.allowed && r.combatantId in state.combatants) answered.update(r.combatantId) { it.withStatus(r.status, r.level) } else answered
+        }
+
         is Event.Reordered -> state.copy(order = event.order)
 
         is Event.InitiativeRolled -> state.update(event.id) { it.copy(initiative = event.initiative) }
@@ -80,6 +94,9 @@ fun evolve(state: EncounterState, event: Event): EncounterState {
     }
     return next.copy(version = state.version + 1)
 }
+
+private fun Combatant.withStatus(status: Status, level: Int) =
+    copy(statuses = if (level <= 0) statuses - status else statuses + (status to level))
 
 /** Undo an entry's effect on HP. A target that has since been removed is skipped. */
 private fun EncounterState.giveBack(entry: AttackEntry): EncounterState {

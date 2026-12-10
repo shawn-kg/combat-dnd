@@ -185,11 +185,11 @@ class DmEditingTest {
     }
 
     @Test
-    fun `players cannot edit, add, reveal or reorder`() {
+    fun `players cannot edit (beyond their own HP, AC and max HP), add, reveal or reorder`() {
         val gob = Combatant(CombatantId("gob2"), "Goblin 2", Side.ENEMY, Controller.Dm, 12, 13, 7, 7)
         listOf(
-            Command.EditCombatant(LYRA, ac = 20),
-            Command.EditCombatant(LYRA, hp = 27, maxHp = 40),
+            Command.EditCombatant(LYRA, name = "Lyra the Great"),
+            Command.EditCombatant(LYRA, ac = 20, initiative = 30),
             Command.EditCombatant(BRAM, hp = 1),
             Command.AddCombatant(gob),
             Command.RevealCombatant(ARCHER),
@@ -319,6 +319,83 @@ class DmEditingTest {
         val s = ambush().run(Actor.Dm to Command.RemoveCombatant(LYRA))
         assertEquals(GOB1, s.currentId)
         assertTrue(LYRA !in s.order)
+    }
+}
+
+class StatusTest {
+    private fun set(id: CombatantId, status: Status, level: Int = 1) = Command.SetStatus(id, status, level)
+    private fun statuses(s: EncounterState, id: CombatantId) = s.combatant(id).statuses
+
+    @Test
+    fun `the DM sets statuses on anyone, and players see them on anyone they can see`() {
+        val s = ambush().run(Actor.Dm to set(GOB1, Status.PRONE), Actor.Dm to set(ARCHER, Status.POISONED), Actor.Dm to set(GOB1, Status.FLANKED))
+        val goblin = viewFor(s, lyraActor).combatants.first { it.id == GOB1 }
+        assertEquals(listOf(Status.FLANKED, Status.PRONE), goblin.statuses.map { it.status }) // in list order
+        assertNull(viewFor(s, lyraActor).combatants.find { it.id == ARCHER }) // hidden, statuses and all
+        assertEquals(emptyMap(), statuses(s.run(Actor.Dm to set(GOB1, Status.PRONE, 0), Actor.Dm to set(GOB1, Status.FLANKED, 0)), GOB1))
+    }
+
+    @Test
+    fun `players put bad statuses on themselves at once, but not on others, and never flanked`() {
+        val s = ambush(current = BOSS).run(lyraActor to set(LYRA, Status.POISONED), lyraActor to set(LYRA, Status.EXHAUSTION, 2))
+        assertEquals(mapOf(Status.POISONED to 1, Status.EXHAUSTION to 2), statuses(s, LYRA))
+        assertIs<Decision.Rejected>(decide(s, set(BRAM, Status.PRONE), lyraActor))
+        assertIs<Decision.Rejected>(decide(s, set(LYRA, Status.FLANKED), lyraActor))
+        assertIs<Decision.Rejected>(decide(s, set(LYRA, Status.EXHAUSTION, 7), lyraActor))
+        assertIs<Decision.Rejected>(decide(s, set(LYRA, Status.PRONE, 2), lyraActor))
+        // Concentrating is bookkeeping: on and off freely.
+        val c = s.run(lyraActor to set(LYRA, Status.CONCENTRATING), lyraActor to set(LYRA, Status.CONCENTRATING, 0))
+        assertEquals(null, statuses(c, LYRA)[Status.CONCENTRATING])
+        // Taking a good one off is free too.
+        val a = s.run(Actor.Dm to set(LYRA, Status.ADVANTAGE_SAVES), lyraActor to set(LYRA, Status.ADVANTAGE_SAVES, 0))
+        assertEquals(null, statuses(a, LYRA)[Status.ADVANTAGE_SAVES])
+    }
+
+    @Test
+    fun `a player's change that helps them waits for the DM, who allows or denies it`() {
+        val s = ambush(current = BOSS).run(Actor.Dm to set(LYRA, Status.POISONED), Actor.Dm to set(LYRA, Status.EXHAUSTION, 3))
+        fun ask(state: EncounterState, cmd: Command) = (decide(state, cmd, lyraActor, now = 1000) as Decision.Accepted).events.fold(state, ::evolve)
+
+        val asked = ask(ask(ask(ask(s, set(LYRA, Status.ADVANTAGE_NEXT_ATTACK)), set(LYRA, Status.POISONED, 0)), set(LYRA, Status.EXHAUSTION, 2)), set(LYRA, Status.HASTED))
+        assertEquals(mapOf(Status.POISONED to 1, Status.EXHAUSTION to 3), statuses(asked, LYRA)) // nothing changed yet
+        val mine = viewFor(asked, lyraActor).statusRequests
+        assertEquals(listOf(Status.ADVANTAGE_NEXT_ATTACK, Status.POISONED, Status.EXHAUSTION, Status.HASTED), mine.map { it.status })
+        assertEquals(1000 + STATUS_REQUEST_MILLIS, mine[0].expiresAt)
+        assertEquals(4, viewFor(asked, Actor.Dm).statusRequests.size)
+        assertEquals(0, viewFor(asked, bramActor).statusRequests.size) // nobody else's business
+        assertIs<Decision.Rejected>(decide(asked, set(LYRA, Status.HASTED), lyraActor)) // already waiting
+        assertIs<Decision.Rejected>(decide(asked, Command.AnswerStatusRequest("s1", true), lyraActor)) // players can't answer
+
+        val answered = asked.run(
+            Actor.Dm to Command.AnswerStatusRequest("s1", allow = true),
+            Actor.Dm to Command.AnswerStatusRequest("s2", allow = false),
+            Actor.Dm to Command.AnswerStatusRequest("s3", allow = true, timedOut = true),
+            Actor.Dm to Command.AnswerStatusRequest("s4", allow = false),
+        )
+        assertEquals(mapOf(Status.POISONED to 1, Status.EXHAUSTION to 2, Status.ADVANTAGE_NEXT_ATTACK to 1), statuses(answered, LYRA))
+        assertEquals(0, viewFor(answered, Actor.Dm).statusRequests.size)
+        assertIs<Decision.Rejected>(decide(answered, Command.AnswerStatusRequest("s1", true), Actor.Dm)) // once only
+    }
+
+    @Test
+    fun `advantage on next attack is used up by the next attack, and undo brings it back`() {
+        val before = ambush().run(Actor.Dm to set(LYRA, Status.ADVANTAGE_NEXT_ATTACK), Actor.Dm to set(LYRA, Status.POISONED))
+        val events = (decide(before, hit(LYRA, BOSS, 4), lyraActor) as Decision.Accepted).events
+        val after = events.fold(before, ::evolve)
+        assertEquals(mapOf(Status.POISONED to 1), statuses(after, LYRA))
+        assertEquals(Event.StatusSet(LYRA, Status.ADVANTAGE_NEXT_ATTACK, 0, used = true), events.last())
+        // Undo drops the whole batch: the attack and the used-up advantage.
+        assertEquals(1, statuses(before, LYRA)[Status.ADVANTAGE_NEXT_ATTACK])
+    }
+
+    @Test
+    fun `players change their own AC and max HP mid-fight, but nothing else`() {
+        val s = ambush(current = BOSS).run(lyraActor to Command.EditCombatant(LYRA, ac = 17, maxHp = 20))
+        assertEquals(17, s.combatant(LYRA).ac)
+        assertEquals(20, s.combatant(LYRA).maxHp)
+        assertEquals(20, s.combatant(LYRA).hp) // was 22: brought down to the new max
+        assertIs<Decision.Rejected>(decide(s, Command.EditCombatant(LYRA, initiative = 30), lyraActor))
+        assertIs<Decision.Rejected>(decide(s, Command.EditCombatant(BRAM, ac = 10), lyraActor))
     }
 }
 

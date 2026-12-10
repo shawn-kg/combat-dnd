@@ -10,6 +10,22 @@ data class EncounterView(
     val combatants: List<CombatantView>,
     /** Every visible entry, newest first, for the DM's turn log and for fixing your own entries. */
     val attacks: List<AttackView>,
+    /** Waiting status requests: every one for the DM, a player's own for them. */
+    val statusRequests: List<StatusRequestView> = emptyList(),
+)
+
+data class StatusView(val status: Status, val label: String, val level: Int)
+
+data class StatusRequestView(
+    val id: String,
+    val combatantId: CombatantId,
+    val combatantName: String,
+    val status: Status,
+    val label: String,
+    /** 0 means taking it off. */
+    val level: Int,
+    /** Epoch millis; after this the server allows it. */
+    val expiresAt: Long,
 )
 
 data class CombatantView(
@@ -31,6 +47,8 @@ data class CombatantView(
     val lastTurn: LastTurnView?,
     /** This fight so far, from the attacks this viewer can see. */
     val totals: Totals,
+    /** Everyone sees the statuses of everyone they can see. In list order (Status's order), not the order they were added. */
+    val statuses: List<StatusView> = emptyList(),
 )
 
 /**
@@ -113,6 +131,7 @@ fun viewFor(state: EncounterState, viewer: Actor): EncounterView {
                     )
                 },
                 totals = Totals.of(c.id, seenAttacks),
+                statuses = c.statuses.entries.sortedBy { it.key.ordinal }.map { (st, lvl) -> StatusView(st, st.label, lvl) },
             )
         }
 
@@ -121,5 +140,9 @@ fun viewFor(state: EncounterState, viewer: Actor): EncounterView {
         .map(::attackView)
         .reversed()
 
-    return EncounterView(isDm, state.round, state.currentId?.takeIf(::visible), state.version, combatants, attacks)
+    val requests = state.statusRequests
+        .filter { !it.answered && it.combatantId in state.combatants && (isDm || viewer == Actor.Player(it.playerId)) }
+        .map { StatusRequestView(it.id, it.combatantId, state.combatant(it.combatantId).name, it.status, it.status.label, it.level, it.expiresAt) }
+
+    return EncounterView(isDm, state.round, state.currentId?.takeIf(::visible), state.version, combatants, attacks, requests)
 }

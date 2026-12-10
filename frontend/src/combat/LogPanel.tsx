@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { CombatantView, EncounterView } from '../api/types'
 import type { Act } from './Tracker'
 import { Portrait } from './Portrait'
+import { attackHints, concentrationHint } from './statuses'
 import { targetGroups } from './targets'
 
 /**
@@ -28,6 +29,8 @@ export function LogPanel({
   const groups = targetGroups(attacker, view.combatants)
   const thisTurn = view.attacks.filter((a) => a.attackerId === attacker.id && a.round === view.round)
   const filledIn = targetId !== null && (!hit || damage !== '')
+  const target = view.combatants.find((c) => c.id === targetId)
+  const hints = [...attackHints(attacker, target), concentrationHint(target, hit ? Number(damage) : 0)].filter((h): h is string => !!h)
 
   async function log(): Promise<boolean> {
     if (!targetId) return fail('Pick a target.')
@@ -82,6 +85,13 @@ export function LogPanel({
             </div>
           ))}
       </div>
+      {hints.length > 0 && (
+        <ul className="hints" aria-label="Reminders">
+          {hints.map((h) => (
+            <li key={h}>{h}</li>
+          ))}
+        </ul>
+      )}
       <div className="lrow">
         <span className="lbl">Result</span>
         <button type="button" className="chip hitc" aria-pressed={hit} onClick={() => setHit(true)}>

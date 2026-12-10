@@ -14,6 +14,7 @@ import { TranscriptLinks } from './FightSummary'
 import { describeAttack, totalLine } from './lastTurn'
 import { LogPanel } from './LogPanel'
 import { Portrait } from './Portrait'
+import { StatusChips, StatusPicker, StatusRequests } from './Statuses'
 import { TurnLog } from './TurnLog'
 import type { SendResult } from './useEncounter'
 import './tracker.css'
@@ -52,6 +53,7 @@ export function Tracker({
 }) {
   const [logFor, setLogFor] = useState<string | null>(null)
   const [menuFor, setMenuFor] = useState<string | null>(null)
+  const [statusFor, setStatusFor] = useState<string | null>(null)
   const [adding, setAdding] = useState<'enemy' | 'party' | 'npc' | null>(null)
   const [ending, setEnding] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -148,6 +150,7 @@ export function Tracker({
           {notice}
         </div>
       )}
+      <StatusRequests view={view} act={act} />
       {dm && adding && (
         <>
           <div className="lrow" role="group" aria-label="What to add">
@@ -183,6 +186,9 @@ export function Tracker({
             c={c}
             dm={dm}
             act={act}
+            view={view}
+            statusOpen={statusFor === c.id}
+            onStatus={() => setStatusFor(statusFor === c.id ? null : c.id)}
             dndBeyondUrl={c.side === 'PARTY' ? links?.get(c.id) : null}
             menuOpen={menuFor === c.id}
             onMenu={() => setMenuFor(menuFor === c.id ? null : c.id)}
@@ -234,6 +240,9 @@ function TrackerRow({
   c,
   dm,
   act,
+  view,
+  statusOpen,
+  onStatus,
   menuOpen,
   onMenu,
   onLog,
@@ -243,6 +252,9 @@ function TrackerRow({
   c: CombatantView
   dm: boolean
   act: Act
+  view: EncounterView
+  statusOpen: boolean
+  onStatus: () => void
   dndBeyondUrl?: string | null
   menuOpen: boolean
   onMenu: () => void
@@ -279,6 +291,12 @@ function TrackerRow({
             {c.isCurrent && <span className="tag turn">{c.controlledByViewer ? 'Your turn' : 'Turn'}</span>}
             {c.hidden && <span className="tag">{dm ? 'Hidden' : 'Hidden from the party'}</span>}
             {c.defeated && <span className="tag">Defeated</span>}
+            <StatusChips c={c} dm={dm} view={view} act={act} />
+            {(dm || c.controlledByViewer) && (
+              <button type="button" className="add-status" aria-expanded={statusOpen} aria-label={`Statuses for ${c.name}`} onClick={onStatus}>
+                + Status
+              </button>
+            )}
             <DndBeyondLink url={dndBeyondUrl} className="row-ddb">
               <span className="wide-only">D&amp;D Beyond</span>
               <span className="narrow-only">Sheet</span>
@@ -303,10 +321,10 @@ function TrackerRow({
           {c.ac === null ? (
             <span className="muted">—</span>
           ) : (
-            <Editable enabled={dm} display={c.ac} initial="" label={`AC for ${c.name}`} onCommit={editInt('ac')} />
+            <Editable enabled={dm || c.controlledByViewer} display={c.ac} initial="" label={`AC for ${c.name}`} onCommit={editInt('ac')} />
           )}
         </span>
-        <Hp c={c} dm={dm} canEditHp={dm || c.controlledByViewer} edit={edit} />
+        <Hp c={c} canEditHp={dm || c.controlledByViewer} edit={edit} />
         <span className={`last${c.lastTurn || totalsLine(c.totals) ? '' : ' none'}`}>
           {c.lastTurn ? (
             <>
@@ -354,6 +372,7 @@ function TrackerRow({
           </button>
         </div>
       )}
+      {statusOpen && <StatusPicker c={c} dm={dm} act={act} onClose={onStatus} />}
       {children}
     </li>
   )
@@ -361,13 +380,11 @@ function TrackerRow({
 
 function Hp({
   c,
-  dm,
   canEditHp,
   edit,
 }: {
   c: CombatantView
-  dm: boolean
-  /** The DM, or a player on their own row: players may set their own HP, but not max HP. */
+  /** The DM, or a player on their own row: they may set their own HP and max HP. */
   canEditHp: boolean
   edit: (patch: Record<string, unknown>) => void
 }) {
@@ -392,7 +409,7 @@ function Hp({
         <span className="muted">
           /
           <Editable
-            enabled={dm}
+            enabled={canEditHp}
             display={maxHp}
             initial=""
             label={`max HP for ${c.name}`}

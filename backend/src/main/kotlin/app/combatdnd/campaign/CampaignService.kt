@@ -62,7 +62,7 @@ class CampaignService(
         val names = players.associate { it.id to it.name }
         val characters = repo.characters(campaignId)
         val npcs = repo.npcs(campaignId)
-        val toDto = { ch: CharacterRow -> CharacterDto(ch.id, ch.name, ch.portraitKey, ch.ac, ch.hp, ch.maxHp, ch.playerId, ch.playerId?.let(names::get), ch.dndBeyondUrl) }
+        val toDto = { ch: CharacterRow -> CharacterDto(ch.id, ch.name, ch.portraitKey, ch.ac, ch.hp, ch.maxHp, ch.playerId, ch.playerId?.let(names::get), ch.dndBeyondUrl, ch.exhaustion) }
         val claimed = characters.filter { it.playerId != null }.associate { it.playerId!! to it.id }
         val playedNpc = npcs.filter { it.playerId != null }.associate { it.playerId!! to it.id }
         val playerDto = { p: PlayerRow -> PlayerDto(p.id, p.name, p.status, claimed[p.id], playedNpc[p.id]) }
@@ -89,7 +89,7 @@ class CampaignService(
         val playable = npcs.filter { it.playerId == me.id || (it.pickable && it.playerId == null) }.map {
             val mine = it.playerId == me.id
             val stats = mine && it.playerSeesStats
-            PlayerNpcDto(it.id, it.name, it.portraitKey, mine, it.ac.takeIf { stats }, it.hp.takeIf { stats }, it.maxHp.takeIf { stats })
+            PlayerNpcDto(it.id, it.name, it.portraitKey, mine, it.ac.takeIf { stats }, it.hp.takeIf { stats }, it.maxHp.takeIf { stats }, if (mine) it.exhaustion else 0)
         }
         val fights = encounters.campaignEncounters(campaignId).filter { it.status.running }
         return CampaignView(c.id, c.name, "PLAYER", null, listOf(meDto), characters.map(toDto), meDto, encounters = fights,
@@ -246,7 +246,7 @@ class CampaignService(
     // ---------- NPCs (DM only) ----------
 
     private fun npcDto(n: NpcRow, names: Map<UUID, String>) =
-        NpcDto(n.id, n.name, n.portraitKey, n.ac, n.hp, n.maxHp, n.statsVisible, n.pickable, n.playerSeesStats, n.playerId, n.playerId?.let(names::get))
+        NpcDto(n.id, n.name, n.portraitKey, n.ac, n.hp, n.maxHp, n.statsVisible, n.pickable, n.playerSeesStats, n.playerId, n.playerId?.let(names::get), n.exhaustion)
 
     private fun validNpc(body: NpcRequest, hp: Int, campaignId: UUID): String {
         checkPortrait(body.portraitKey, campaignId)
@@ -279,6 +279,14 @@ class CampaignService(
         repo.deleteNpc(id)
     }
 
+    /** The DM, or the NPC's player when the DM lets them see its stats (you can't sensibly change what you can't see). */
+    private fun requireDmOrNpcPlayer(req: HttpServletRequest, campaignId: UUID, npc: NpcRow) {
+        if (session.isDm(req, campaignId)) return
+        val me = approvedPlayer(req, campaignId)
+        if (npc.playerId != me.id) throw Forbidden("You can only change your own NPC.")
+        if (!npc.playerSeesStats) throw Forbidden("The DM keeps this NPC's AC and HP to themselves.")
+    }
+
     fun unassignNpc(req: HttpServletRequest, campaignId: UUID, id: UUID) {
         requireDm(req, campaignId)
         repo.npc(campaignId, id) ?: throw NotFound("No such NPC.")
@@ -291,11 +299,7 @@ class CampaignService(
      */
     fun setNpcHp(req: HttpServletRequest, campaignId: UUID, id: UUID, hp: Int) {
         val npc = repo.npc(campaignId, id) ?: throw NotFound("No such NPC.")
-        if (!session.isDm(req, campaignId)) {
-            val me = approvedPlayer(req, campaignId)
-            if (npc.playerId != me.id) throw Forbidden("You can only change your own NPC's HP.")
-            if (!npc.playerSeesStats) throw Forbidden("The DM keeps this NPC's HP to themselves.")
-        }
+        requireDmOrNpcPlayer(req, campaignId, npc)
         if (hp !in 0..npc.maxHp) throw BadRequest("HP must be between 0 and ${npc.maxHp}.")
         repo.setNpcHp(id, hp)
     }
@@ -431,6 +435,48 @@ class CampaignService(
         }
         repo.setDndBeyondUrl(id, clean)
         return CharacterDto(ch.id, ch.name, ch.portraitKey, ch.ac, ch.hp, ch.maxHp, ch.playerId, null, clean)
+    }
+
+    /** HP, AC and max HP after a change; checks they make sense together. */
+    private fun newStats(body: StatsRequest, ac: Int, maxHp: Int, hp: Int): Triple<Int, Int, Int> {
+        val newAc = body.ac ?: ac
+        val newMax = body.maxHp ?: maxHp
+        val newHp = body.hp ?: minOf(hp, newMax)
+        if (newAc < 0) throw BadRequest("AC can't be negative.")
+        if (newMax <= 0) throw BadRequest("Max HP must be above 0.")
+        if (newHp !in 0..newMax) throw BadRequest("HP must be between 0 and $newMax.")
+        return Triple(newAc, newMax, newHp)
+    }
+
+    /** The DM, or the player who owns the character: HP, AC and max HP (a level-up, a new shield). */
+    fun setStats(req: HttpServletRequest, campaignId: UUID, id: UUID, body: StatsRequest) {
+        val ch = characterOr404(campaignId, id)
+        requireDmOrOwner(req, campaignId, ch, "stats")
+        val (ac, maxHp, hp) = newStats(body, ch.ac, ch.maxHp, ch.hp)
+        repo.setStats(id, ac, maxHp, hp)
+    }
+
+    /** The DM, or the NPC's player if the DM lets them see its AC and HP. */
+    fun setNpcStats(req: HttpServletRequest, campaignId: UUID, id: UUID, body: StatsRequest) {
+        val npc = repo.npc(campaignId, id) ?: throw NotFound("No such NPC.")
+        requireDmOrNpcPlayer(req, campaignId, npc)
+        val (ac, maxHp, hp) = newStats(body, npc.ac, npc.maxHp, npc.hp)
+        repo.setNpcStats(id, ac, maxHp, hp)
+    }
+
+    /** DM only, between fights (e.g. a long rest takes one level off). During a fight it's a status on the tracker. */
+    fun setExhaustion(req: HttpServletRequest, campaignId: UUID, id: UUID, level: Int) {
+        requireDm(req, campaignId)
+        characterOr404(campaignId, id)
+        if (level !in 0..6) throw BadRequest("Exhaustion goes from 0 to 6.")
+        repo.setExhaustion(id, level)
+    }
+
+    fun setNpcExhaustion(req: HttpServletRequest, campaignId: UUID, id: UUID, level: Int) {
+        requireDm(req, campaignId)
+        repo.npc(campaignId, id) ?: throw NotFound("No such NPC.")
+        if (level !in 0..6) throw BadRequest("Exhaustion goes from 0 to 6.")
+        repo.setNpcExhaustion(id, level)
     }
 
     /** The DM, or the player who owns the character, sets its current HP. */
