@@ -32,6 +32,69 @@ sealed interface Controller {
     data class Player(val id: PlayerId) : Controller
 }
 
+/**
+ * Statuses a combatant can have: the 5e conditions plus a few the table tracks by hand.
+ * `helps` marks the ones that are good for whoever has them: a player giving themselves one (or taking a
+ * bad one off) needs the DM's OK. `dmOnly` ones depend on things only the DM knows (where everyone stands).
+ * Stored by name in events, so never rename one (add a new one instead).
+ */
+enum class Status(
+    val label: String,
+    val helps: Boolean = false,
+    val maxLevel: Int = 1,
+    val dmOnly: Boolean = false,
+    /** Bookkeeping that neither helps nor hurts (concentrating on a spell): players set it freely either way. */
+    val neutral: Boolean = false,
+) {
+    ADVANTAGE_NEXT_ATTACK("Advantage on next attack", helps = true),
+    DISADVANTAGE_NEXT_ATTACK("Disadvantage on next attack"),
+    ADVANTAGE_SAVES("Advantage on saving throws", helps = true),
+    DISADVANTAGE_SAVES("Disadvantage on saving throws"),
+    BLINDED("Blinded"),
+    CHARMED("Charmed"),
+    CONCENTRATING("Concentrating", neutral = true),
+    DEAFENED("Deafened"),
+    EXHAUSTION("Exhaustion", maxLevel = 6),
+    FLANKED("Flanked", dmOnly = true),
+    FRIGHTENED("Frightened"),
+    GRAPPLED("Grappled"),
+    HASTED("Hasted", helps = true),
+    INCAPACITATED("Incapacitated"),
+    INVISIBLE("Invisible", helps = true),
+    PARALYZED("Paralyzed"),
+    PETRIFIED("Petrified"),
+    POISONED("Poisoned"),
+    PRONE("Prone"),
+    RESTRAINED("Restrained"),
+    STUNNED("Stunned"),
+    UNCONSCIOUS("Unconscious"),
+    ;
+
+    /** Used up by the combatant's next attack. */
+    val nextAttackOnly get() = this == ADVANTAGE_NEXT_ATTACK || this == DISADVANTAGE_NEXT_ATTACK
+
+    /** Going from `from` to `to` (0 = off; exhaustion counts levels) is good for the one who has it. */
+    fun helpsToGo(from: Int, to: Int) = when {
+        neutral -> false
+        helps -> to > from
+        else -> to < from
+    }
+}
+
+/**
+ * A player asking for a change that helps them (see Status.helps). The DM allows or denies it; if the DM
+ * doesn't answer by `expiresAt` (epoch millis), it's allowed. `level` 0 means taking the status off.
+ */
+data class StatusRequest(
+    val id: String,
+    val combatantId: CombatantId,
+    val status: Status,
+    val level: Int,
+    val playerId: PlayerId,
+    val expiresAt: Long,
+    val answered: Boolean = false,
+)
+
 data class Combatant(
     val id: CombatantId,
     val name: String,
@@ -52,6 +115,8 @@ data class Combatant(
      * Defaults to false so events saved before this existed still load and reveal nothing.
      */
     val playerSeesStats: Boolean = false,
+    /** Status -> level (1, or 1 to 6 for exhaustion). Absent means off. Defaults to none for older events. */
+    val statuses: Map<Status, Int> = emptyMap(),
 )
 
 /** One logged attack. `applied` is the HP actually removed (damage is capped at the target's HP). */
@@ -73,8 +138,15 @@ data class EncounterState(
     val currentId: CombatantId?,
     val combatants: Map<CombatantId, Combatant>,
     val attacks: List<AttackEntry> = emptyList(),
+    /** Every status request this fight, answered or not, in order. */
+    val statusRequests: List<StatusRequest> = emptyList(),
     val version: Long = 0,
 ) {
+    fun statusRequest(id: String): StatusRequest? = statusRequests.find { it.id == id }
+
+    /** Next request id. Deterministic, like attack ids. */
+    fun nextStatusRequestId(): String = "s${statusRequests.size + 1}"
+
     fun combatant(id: CombatantId): Combatant =
         combatants[id] ?: throw IllegalStateException("Unknown combatant ${id.value}")
 

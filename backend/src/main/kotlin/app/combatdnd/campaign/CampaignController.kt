@@ -177,6 +177,28 @@ class CampaignController(private val service: CampaignService, private val limit
     fun setDndBeyond(@PathVariable id: UUID, @PathVariable characterId: UUID, @RequestBody body: DndBeyondRequest, req: HttpServletRequest) =
         service.setDndBeyondUrl(req, id, characterId, body.url)
 
+    /** The DM, or the player who owns the character: HP, AC and max HP. */
+    @PatchMapping("/campaigns/{id}/characters/{characterId}/stats")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun setStats(@PathVariable id: UUID, @PathVariable characterId: UUID, @RequestBody body: StatsRequest, req: HttpServletRequest) =
+        service.setStats(req, id, characterId, body)
+
+    @PatchMapping("/campaigns/{id}/npcs/{npcId}/stats")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun setNpcStats(@PathVariable id: UUID, @PathVariable npcId: UUID, @RequestBody body: StatsRequest, req: HttpServletRequest) =
+        service.setNpcStats(req, id, npcId, body)
+
+    /** DM only: exhaustion between fights. */
+    @PatchMapping("/campaigns/{id}/characters/{characterId}/exhaustion")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun setExhaustion(@PathVariable id: UUID, @PathVariable characterId: UUID, @RequestBody body: ExhaustionRequest, req: HttpServletRequest) =
+        service.setExhaustion(req, id, characterId, body.level)
+
+    @PatchMapping("/campaigns/{id}/npcs/{npcId}/exhaustion")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun setNpcExhaustion(@PathVariable id: UUID, @PathVariable npcId: UUID, @RequestBody body: ExhaustionRequest, req: HttpServletRequest) =
+        service.setNpcExhaustion(req, id, npcId, body.level)
+
     @PatchMapping("/campaigns/{id}/characters/{characterId}/hp")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     fun setHp(@PathVariable id: UUID, @PathVariable characterId: UUID, @RequestBody body: HpRequest, req: HttpServletRequest) =

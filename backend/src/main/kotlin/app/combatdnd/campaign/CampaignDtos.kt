@@ -22,6 +22,12 @@ data class CharacterRequest(
 
 data class HpRequest(val hp: Int)
 
+/** Any of HP, AC and max HP; null leaves it as is. Lowering max HP below HP brings HP down with it. */
+data class StatsRequest(val hp: Int? = null, val ac: Int? = null, val maxHp: Int? = null)
+
+/** Exhaustion level, 0 (none) to 6. */
+data class ExhaustionRequest(val level: Int)
+
 /** A D&D Beyond character link, or null to remove it. */
 data class DndBeyondRequest(val url: String? = null)
 
@@ -73,6 +79,8 @@ data class CharacterDto(
     val playerName: String?,
     /** Their D&D Beyond sheet, always in the form https://www.dndbeyond.com/characters/<id>. */
     val dndBeyondUrl: String? = null,
+    /** 0 to 6; carries over between fights. */
+    val exhaustion: Int = 0,
 )
 
 data class NpcDto(
@@ -87,6 +95,7 @@ data class NpcDto(
     val playerSeesStats: Boolean = false,
     val playerId: UUID? = null,
     val playerName: String? = null,
+    val exhaustion: Int = 0,
 )
 
 /**
@@ -101,6 +110,7 @@ data class PlayerNpcDto(
     val ac: Int? = null,
     val hp: Int? = null,
     val maxHp: Int? = null,
+    val exhaustion: Int = 0,
 )
 
 /** A waiting switch request. `targetName` is what the player wants to play next. */

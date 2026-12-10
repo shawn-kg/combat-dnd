@@ -13,6 +13,9 @@ import app.combatdnd.encounter.domain.EncounterView
 import app.combatdnd.encounter.domain.LastTurnView
 import app.combatdnd.encounter.domain.PlayerId
 import app.combatdnd.encounter.domain.Side
+import app.combatdnd.encounter.domain.Status
+import app.combatdnd.encounter.domain.StatusRequestView
+import app.combatdnd.encounter.domain.StatusView
 import app.combatdnd.encounter.domain.Totals
 import com.fasterxml.jackson.annotation.JsonSubTypes
 import com.fasterxml.jackson.annotation.JsonTypeInfo
@@ -30,6 +33,18 @@ data class EncounterViewDto(
     val version: Long,
     val combatants: List<CombatantViewDto>,
     val attacks: List<AttackViewDto>,
+    /** Waiting status requests: all of them for the DM, a player's own for them. */
+    val statusRequests: List<StatusRequestDto> = emptyList(),
+)
+
+data class StatusRequestDto(
+    val id: String,
+    val combatantId: String,
+    val combatantName: String,
+    val status: Status,
+    val label: String,
+    val level: Int,
+    val expiresAt: Long,
 )
 
 data class CombatantViewDto(
@@ -50,6 +65,7 @@ data class CombatantViewDto(
     val statsVisible: Boolean,
     val lastTurn: LastTurnDto?,
     val totals: Totals,
+    val statuses: List<StatusView>,
 )
 
 data class LastTurnDto(val round: Int, val hits: Int, val misses: Int, val damage: Int, val attacks: List<AttackViewDto>)
@@ -65,10 +81,15 @@ data class AttackViewDto(
 )
 
 fun EncounterView.toDto(h: Header) =
-    EncounterViewDto(h.campaignId.toString(), h.name, h.status, viewerIsDm, round, currentId?.value, version, combatants.map { it.toDto() }, attacks.map { it.toDto() })
+    EncounterViewDto(
+        h.campaignId.toString(), h.name, h.status, viewerIsDm, round, currentId?.value, version,
+        combatants.map { it.toDto() }, attacks.map { it.toDto() }, statusRequests.map { it.toDto() },
+    )
+
+private fun StatusRequestView.toDto() = StatusRequestDto(id, combatantId.value, combatantName, status, label, level, expiresAt)
 
 private fun CombatantView.toDto() = CombatantViewDto(
-    id.value, name, side, portraitKey, initiative, isCurrent, controlledByViewer, runByPlayer, ac, hp, maxHp, hidden, defeated, statsVisible, lastTurn?.toDto(), totals,
+    id.value, name, side, portraitKey, initiative, isCurrent, controlledByViewer, runByPlayer, ac, hp, maxHp, hidden, defeated, statsVisible, lastTurn?.toDto(), totals, statuses,
 )
 
 private fun LastTurnView.toDto() = LastTurnDto(round, hits, misses, damage, attacks.map { it.toDto() })
@@ -93,6 +114,8 @@ private fun AttackView.toDto() = AttackViewDto(id.value, round, attackerId.value
     JsonSubTypes.Type(CommandRequest.Reorder::class, name = "Reorder"),
     JsonSubTypes.Type(CommandRequest.SetInitiatives::class, name = "SetInitiatives"),
     JsonSubTypes.Type(CommandRequest.RollInitiative::class, name = "RollInitiative"),
+    JsonSubTypes.Type(CommandRequest.SetStatus::class, name = "SetStatus"),
+    JsonSubTypes.Type(CommandRequest.AnswerStatusRequest::class, name = "AnswerStatusRequest"),
 )
 sealed interface CommandRequest {
     val expectedVersion: Long?
@@ -182,6 +205,16 @@ sealed interface CommandRequest {
     /** A player's own roll before round 1: {"type":"RollInitiative","id":"<combatant id>","initiative":17} */
     data class RollInitiative(val id: String, val initiative: Int, override val expectedVersion: Long? = null) : CommandRequest {
         override fun toCommand() = Command.RollInitiative(CombatantId(id), initiative)
+    }
+
+    /** {"type":"SetStatus","id":"<combatant id>","status":"PRONE","level":1}; level 0 takes it off. */
+    data class SetStatus(val id: String, val status: Status, val level: Int = 1, override val expectedVersion: Long? = null) : CommandRequest {
+        override fun toCommand() = Command.SetStatus(CombatantId(id), status, level)
+    }
+
+    /** DM only: {"type":"AnswerStatusRequest","requestId":"s1","allow":true}. The countdown's own answer comes from the server. */
+    data class AnswerStatusRequest(val requestId: String, val allow: Boolean, override val expectedVersion: Long? = null) : CommandRequest {
+        override fun toCommand() = Command.AnswerStatusRequest(requestId, allow)
     }
 
     /** {"type":"SetInitiatives","initiatives":{"<combatant id>": 17, ...}} */

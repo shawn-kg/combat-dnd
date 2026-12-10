@@ -107,10 +107,33 @@ fun transcript(events: List<Event>): Transcript {
 
             is Event.Reordered -> if (started) line("Turn order changed")
             is Event.InitiativeRolled, is Event.InitiativesSet -> if (started) line("Initiative changed")
+
+            is Event.StatusSet -> when {
+                event.used -> note(after.attacks.last().id, "${name(event.id)} used ${event.status.label.lowercase()}")
+                else -> line(statusLine(name(event.id), event.status, event.level))
+            }
+            is Event.StatusRequested ->
+                line("${name(event.id)}’s player asked: ${statusLine(name(event.id), event.status, event.level)}")
+            is Event.StatusRequestAnswered -> {
+                val r = before.statusRequest(event.requestId)!!
+                line(
+                    when {
+                        event.timedOut -> "Allowed (the DM didn’t answer in time): ${statusLine(name(r.combatantId), r.status, r.level)}"
+                        event.allowed -> "The DM allowed it: ${statusLine(name(r.combatantId), r.status, r.level)}"
+                        else -> "The DM said no to ${name(r.combatantId)}’s ${r.status.label.lowercase()}"
+                    },
+                )
+            }
         }
         state = after
     }
     return Transcript(lines, attacks.values.toList(), state)
+}
+
+private fun statusLine(who: String, status: Status, level: Int) = when {
+    status.maxLevel > 1 -> "$who’s ${status.label.lowercase()} set to $level"
+    level == 0 -> "$who no longer has ${status.label.lowercase()}"
+    else -> "$who gets ${status.label.lowercase()}"
 }
 
 private fun result(hit: Boolean, damage: Int) = if (hit) "hit, $damage damage" else "miss"

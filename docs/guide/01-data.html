@@ -99,11 +99,11 @@
 <section class="band">
   <div class="wrap">
     <h1>Data: Postgres and migrations</h1>
-    <p class="lead">Everything that has to survive a restart lives in 13 tables in one Postgres database. They weren’t designed in one go: eight migration files built them up as features arrived. The seventh fixed what a review turned up, and the eighth let players play NPCs and switch characters. Drag the slider to replay that history, and click any table to look inside.</p>
+    <p class="lead">Everything that has to survive a restart lives in 13 tables in one Postgres database. They weren’t designed in one go: nine migration files built them up as features arrived. The seventh fixed what a review turned up, the eighth let players play NPCs and switch characters, and the ninth made exhaustion last between fights. Drag the slider to replay that history, and click any table to look inside.</p>
 
     <div class="ver">
-      <span class="vlabel" id="vLabel">V8</span>
-      <input type="range" id="vRange" min="1" max="8" step="1" value="8" aria-label="Schema version">
+      <span class="vlabel" id="vLabel">V9</span>
+      <input type="range" id="vRange" min="1" max="9" step="1" value="9" aria-label="Schema version">
       <div class="ticks" id="vTicks" role="group" aria-label="Migrations"></div>
     </div>
     <div class="schema" id="schema"></div>
@@ -534,6 +534,11 @@ alter table character add constraint character_portrait_key_fkey foreign key (po
 
 comment on column character.portrait_key is 'A picture in the portrait table (<campaign id>/<random>.jpg); null shows initials.';
 </script>
+<script type="text/plain" id="m9">
+-- V9__exhaustion.sql
+alter table character add column exhaustion int not null default 0 check (exhaustion between 0 and 6);
+alter table npc add column exhaustion int not null default 0 check (exhaustion between 0 and 6);
+</script>
 <script type="text/plain" id="m8">
 -- V8__play_npcs_and_switching.sql
 alter table npc add column player_id uuid unique references player (id) on delete set null;
@@ -573,9 +578,9 @@ alter table character add column dndbeyond_url text;
     dm_device: { g: 'People', v: 4, why: 'One row per browser signed in as the DM. Signing one out deletes its row.', code: 'campaign/CampaignRepository.kt',
       cols: [['id', 'uuid', 'primary key'], ['campaign_id', 'uuid', 'indexed'], ['token_hash', 'text', 'unique; hash of that browser’s cookie'], ['created_at', 'timestamptz', '']], fks: [['campaign_id', 'campaign', 'cascade']] },
     character: { g: 'People', v: 1, why: 'The party’s characters. HP lives here so it carries over between fights; a player claims one by filling player_id.', code: 'campaign/CampaignRepository.kt',
-      cols: [['id', 'uuid', 'primary key'], ['campaign_id', 'uuid', 'indexed'], ['player_id', 'uuid', 'unique: one character per player'], ['name', 'text', ''], ['portrait_key', 'text', 'points at portrait.key (not enforced)', 1, null, {7: 'foreign key to portrait.key since V7'}], ['ac', 'int', 'check ≥ 0'], ['max_hp', 'int', 'check > 0'], ['current_hp', 'int', 'check ≥ 0'], ['dndbeyond_url', 'text', 'optional sheet link', 6]], fks: [['campaign_id', 'campaign', 'cascade'], ['player_id', 'player', 'set null'], ['portrait_key', 'portrait', 'set null', 7]] },
+      cols: [['id', 'uuid', 'primary key'], ['campaign_id', 'uuid', 'indexed'], ['player_id', 'uuid', 'unique: one character per player'], ['name', 'text', ''], ['portrait_key', 'text', 'points at portrait.key (not enforced)', 1, null, {7: 'foreign key to portrait.key since V7'}], ['ac', 'int', 'check ≥ 0'], ['max_hp', 'int', 'check > 0'], ['current_hp', 'int', 'check ≥ 0'], ['dndbeyond_url', 'text', 'optional sheet link', 6], ['exhaustion', 'int', 'default 0, check 0 to 6: carries over like HP', 9]], fks: [['campaign_id', 'campaign', 'cascade'], ['player_id', 'player', 'set null'], ['portrait_key', 'portrait', 'set null', 7]] },
     npc: { g: 'People', v: 5, why: 'The DM’s other people. Like characters, their HP carries over; stats_visible decides whether players see AC and HP. Since V8 a player can play one the DM marks pickable, instead of their character.', code: 'campaign/CampaignRepository.kt',
-      cols: [['id', 'uuid', 'primary key'], ['campaign_id', 'uuid', 'indexed'], ['name', 'text', ''], ['portrait_key', 'text', 'not enforced', 1, null, {7: 'foreign key to portrait.key since V7'}], ['ac', 'int', 'check ≥ 0'], ['max_hp', 'int', 'check > 0'], ['current_hp', 'int', 'check ≥ 0'], ['stats_visible', 'boolean', 'default false: the party sees AC and HP'], ['created_at', 'timestamptz', ''], ['player_id', 'uuid', 'unique: who plays it; null means the DM', 8], ['pickable', 'boolean', 'default false: players may pick it', 8], ['player_sees_stats', 'boolean', 'default false: its own player sees AC and HP', 8]], fks: [['campaign_id', 'campaign', 'cascade'], ['portrait_key', 'portrait', 'set null', 7], ['player_id', 'player', 'set null', 8]] },
+      cols: [['id', 'uuid', 'primary key'], ['campaign_id', 'uuid', 'indexed'], ['name', 'text', ''], ['portrait_key', 'text', 'not enforced', 1, null, {7: 'foreign key to portrait.key since V7'}], ['ac', 'int', 'check ≥ 0'], ['max_hp', 'int', 'check > 0'], ['current_hp', 'int', 'check ≥ 0'], ['stats_visible', 'boolean', 'default false: the party sees AC and HP'], ['created_at', 'timestamptz', ''], ['player_id', 'uuid', 'unique: who plays it; null means the DM', 8], ['pickable', 'boolean', 'default false: players may pick it', 8], ['player_sees_stats', 'boolean', 'default false: its own player sees AC and HP', 8], ['exhaustion', 'int', 'default 0, check 0 to 6', 9]], fks: [['campaign_id', 'campaign', 'cascade'], ['portrait_key', 'portrait', 'set null', 7], ['player_id', 'player', 'set null', 8]] },
     switch_request: { g: 'People', v: 8, why: 'A player asking the DM to play someone else. One per player (a new request replaces the old); the DM approves or denies it.', code: 'campaign/CampaignRepository.kt',
       cols: [['id', 'uuid', 'primary key'], ['campaign_id', 'uuid', 'indexed'], ['player_id', 'uuid', 'unique: one waiting request per player'], ['target_kind', 'text', 'CHARACTER or NPC'], ['target_id', 'uuid', 'a character or an NPC, so no foreign key: checked when the DM approves'], ['created_at', 'timestamptz', '']], fks: [['campaign_id', 'campaign', 'cascade'], ['player_id', 'player', 'cascade']] },
     monster_template: { g: 'Fight setup', v: 1, why: 'Reusable monsters. Adding enemies copies their name, AC, HP and portrait.', code: 'campaign/CampaignRepository.kt',
@@ -602,9 +607,10 @@ alter table character add column dndbeyond_url text;
     { v: 6, file: 'V6__dndbeyond_links.sql', title: 'D&D Beyond links', note: 'One optional column. Existing characters simply have no link.', added: [], changed: ['character'] },
     { v: 7, file: 'V7__tidy_up.sql', title: 'Tidying up', note: 'Fixes the gaps this chapter used to list: five indexes, the leftover DM column dropped (finishing V4’s expand/contract), portraits linked to their campaign, and portrait keys turned into real foreign keys after clearing any that pointed at nothing.', added: [], changed: ['campaign', 'character', 'npc', 'monster_template', 'encounter', 'encounter_party', 'encounter_enemy', 'encounter_npc', 'portrait'] },
     { v: 8, file: 'V8__play_npcs_and_switching.sql', title: 'Playing NPCs, switching characters', note: 'Three columns on npc, all with defaults that change nothing for existing rows, and a table of waiting switch requests. target_id can point at either of two tables, so a foreign key can’t guard it; the app checks it inside the approving transaction instead.', added: ['switch_request'], changed: ['npc'] },
+    { v: 9, file: 'V9__exhaustion.sql', title: 'Exhaustion carries over', note: 'Statuses live in the fight’s event log, so they need no table. Exhaustion is the exception: it lasts between fights, so like HP it’s saved on the character or NPC at End combat and put back at the next Start. Two columns with a default and a check.', added: [], changed: ['character', 'npc'] },
   ]
 
-  let ver = 8
+  let ver = 9
   // A column exists at this version (added, not yet removed); its note can change in a later version.
   const colAt = (c) => (c[3] || 1) <= ver && !(c[4] && c[4] <= ver)
   const noteAt = (c) => { const later = c[5] ? Object.keys(c[5]).map(Number).filter((v) => v <= ver) : []; return later.length ? c[5][Math.max(...later)] : c[2] }

@@ -40,5 +40,20 @@ sealed interface Event {
 
     data class InitiativeRolled(val id: CombatantId, val initiative: Int) : Event
 
+    /** A status set to `level` (0 = off). `used`: an attack used up an "on next attack" status. */
+    data class StatusSet(val id: CombatantId, val status: Status, val level: Int, val used: Boolean = false) : Event
+
+    data class StatusRequested(
+        val requestId: String,
+        val id: CombatantId,
+        val status: Status,
+        val level: Int,
+        val playerId: PlayerId,
+        val expiresAt: Long,
+    ) : Event
+
+    /** The DM's answer (or the countdown running out: `timedOut`). If allowed, the change happens here. */
+    data class StatusRequestAnswered(val requestId: String, val allowed: Boolean, val timedOut: Boolean = false) : Event
+
     data class InitiativesSet(val initiatives: Map<CombatantId, Int>) : Event
 }

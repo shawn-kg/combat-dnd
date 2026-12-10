@@ -43,6 +43,53 @@ export interface CombatantView {
   lastTurn: LastTurnView | null
   /** This fight so far, counted as logged, from the attacks this viewer can see. */
   totals: Totals
+  /** In list order. Everyone sees the statuses of everyone they can see. */
+  statuses: StatusView[]
+}
+
+/** Mirrors the Status enum in backend/.../encounter/domain/Model.kt. */
+export type StatusName =
+  | 'ADVANTAGE_NEXT_ATTACK'
+  | 'DISADVANTAGE_NEXT_ATTACK'
+  | 'ADVANTAGE_SAVES'
+  | 'DISADVANTAGE_SAVES'
+  | 'BLINDED'
+  | 'CHARMED'
+  | 'CONCENTRATING'
+  | 'DEAFENED'
+  | 'EXHAUSTION'
+  | 'FLANKED'
+  | 'FRIGHTENED'
+  | 'GRAPPLED'
+  | 'HASTED'
+  | 'INCAPACITATED'
+  | 'INVISIBLE'
+  | 'PARALYZED'
+  | 'PETRIFIED'
+  | 'POISONED'
+  | 'PRONE'
+  | 'RESTRAINED'
+  | 'STUNNED'
+  | 'UNCONSCIOUS'
+
+export interface StatusView {
+  status: StatusName
+  label: string
+  /** 1, or 1 to 6 for exhaustion. */
+  level: number
+}
+
+/** A player's request for a change that helps them. Allowed when `expiresAt` passes unless the DM answers first. */
+export interface StatusRequestView {
+  id: string
+  combatantId: string
+  combatantName: string
+  status: StatusName
+  label: string
+  /** 0 means taking it off. */
+  level: number
+  /** Epoch millis. */
+  expiresAt: number
 }
 
 export interface Totals {
@@ -68,6 +115,8 @@ export interface EncounterView {
   combatants: CombatantView[]
   /** Newest first. */
   attacks: AttackView[]
+  /** Waiting status requests: all of them for the DM, your own for a player. */
+  statusRequests: StatusRequestView[]
 }
 
 /** A tracker command, e.g. { type: 'LogAttack', attackerId, targetId, hit, damage }. */

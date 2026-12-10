@@ -11,6 +11,7 @@ import app.combatdnd.encounter.domain.CombatantId
 import app.combatdnd.encounter.domain.Controller
 import app.combatdnd.encounter.domain.PlayerId
 import app.combatdnd.encounter.domain.Side
+import app.combatdnd.encounter.domain.Status
 import app.combatdnd.encounter.domain.transcript
 import app.combatdnd.web.BadRequest
 import app.combatdnd.web.Conflict
@@ -102,6 +103,7 @@ class PrepService(
                 hp = it.hp,
                 maxHp = it.maxHp,
                 portraitKey = it.portraitKey,
+                statuses = exhaustion(it.exhaustion),
             )
         }
         val templates = campaigns.templates(campaignId).associateBy { it.id }
@@ -143,6 +145,7 @@ class PrepService(
                     hidden = hidden,
                     statsVisible = it.statsVisible,
                     playerSeesStats = it.playerSeesStats,
+                    statuses = exhaustion(it.exhaustion),
                 )
             }
         }
@@ -174,6 +177,9 @@ class PrepService(
         return service.begin(encounterId, Actor.Dm)
     }
 
+    /** Exhaustion carries over between fights; every other status starts fresh. */
+    private fun exhaustion(level: Int) = if (level > 0) mapOf(Status.EXHAUSTION to level) else emptyMap()
+
     /** Ends the fight and saves each character's HP for next time. */
     fun end(req: HttpServletRequest, encounterId: UUID): Long {
         val campaignId = dmOf(req, encounterId)
@@ -182,8 +188,8 @@ class PrepService(
         return service.end(encounterId, Actor.Dm) { state ->
             state.combatants.values.forEach {
                 when {
-                    it.side == Side.PARTY && it.id.value in characters -> prep.saveHp(campaignId, UUID.fromString(it.id.value), it.hp)
-                    it.side == Side.NPC && it.id.value in npcs -> prep.saveNpcHp(campaignId, UUID.fromString(it.id.value), it.hp)
+                    it.side == Side.PARTY && it.id.value in characters -> prep.saveHp(campaignId, UUID.fromString(it.id.value), it.hp, it.statuses[Status.EXHAUSTION] ?: 0)
+                    it.side == Side.NPC && it.id.value in npcs -> prep.saveNpcHp(campaignId, UUID.fromString(it.id.value), it.hp, it.statuses[Status.EXHAUSTION] ?: 0)
                 }
             }
         }

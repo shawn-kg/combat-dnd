@@ -50,15 +50,15 @@ class PrepRepository(private val jdbc: JdbcClient) {
         }
     }
 
-    /** End of a fight: an NPC's HP carries over too. */
-    fun saveNpcHp(campaignId: UUID, npcId: UUID, hp: Int) {
-        jdbc.sql("update npc set current_hp = least(?, max_hp) where id = ? and campaign_id = ?")
-            .params(hp, npcId, campaignId).update()
+    /** End of a fight: an NPC's HP and exhaustion carry over too. */
+    fun saveNpcHp(campaignId: UUID, npcId: UUID, hp: Int, exhaustion: Int) {
+        jdbc.sql("update npc set current_hp = least(?, max_hp), exhaustion = ? where id = ? and campaign_id = ?")
+            .params(hp, exhaustion, npcId, campaignId).update()
     }
 
-    /** End of a fight: HP carries over to the next one. Capped at the character's max in case it changed. */
-    fun saveHp(campaignId: UUID, characterId: UUID, hp: Int) {
-        jdbc.sql("update character set current_hp = least(?, max_hp) where id = ? and campaign_id = ?")
-            .params(hp, characterId, campaignId).update()
+    /** End of a fight: HP and exhaustion carry over to the next one. HP is capped at the character's max in case it changed. */
+    fun saveHp(campaignId: UUID, characterId: UUID, hp: Int, exhaustion: Int) {
+        jdbc.sql("update character set current_hp = least(?, max_hp), exhaustion = ? where id = ? and campaign_id = ?")
+            .params(hp, exhaustion, characterId, campaignId).update()
     }
 }

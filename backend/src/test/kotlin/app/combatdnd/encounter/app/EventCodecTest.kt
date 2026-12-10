@@ -7,6 +7,7 @@ import app.combatdnd.encounter.domain.Controller
 import app.combatdnd.encounter.domain.Event
 import app.combatdnd.encounter.domain.PlayerId
 import app.combatdnd.encounter.domain.Side
+import app.combatdnd.encounter.domain.Status
 import tools.jackson.databind.json.JsonMapper
 import tools.jackson.module.kotlin.KotlinModule
 import kotlin.test.Test
@@ -36,6 +37,11 @@ class EventCodecTest {
             Event.Reordered(listOf(lyra, CombatantId("boss"))),
             Event.InitiativeRolled(lyra, 14),
             Event.InitiativesSet(mapOf(lyra to 15, CombatantId("boss") to 21)),
+            Event.StatusSet(lyra, Status.EXHAUSTION, 2),
+            Event.StatusSet(lyra, Status.ADVANTAGE_NEXT_ATTACK, 0, used = true),
+            Event.StatusRequested("s1", lyra, Status.INVISIBLE, 1, PlayerId("p1"), 1_700_000_010_000),
+            Event.StatusRequestAnswered("s1", allowed = true, timedOut = true),
+            Event.CombatantAdded(Combatant(CombatantId("vex"), "Vex", Side.ENEMY, Controller.Dm, 10, 16, 40, 40, statuses = mapOf(Status.PRONE to 1, Status.EXHAUSTION to 3))),
         )
         val covered = events.map { it::class }.toSet()
         assertEquals(Event::class.sealedSubclasses.toSet(), covered, "add new event types to this test")
@@ -51,6 +57,7 @@ class EventCodecTest {
         ) as Event.CombatantAdded
         assertEquals(false, added.combatant.statsVisible)
         assertEquals(false, added.combatant.playerSeesStats) // added later still: an old fight reveals nothing
+        assertEquals(emptyMap(), added.combatant.statuses) // and has no statuses
         val edited = codec.decode(
             "CombatantEdited",
             """{"id":"boss","name":null,"portraitKey":null,"initiative":null,"ac":null,"hp":12,"maxHp":null}""",

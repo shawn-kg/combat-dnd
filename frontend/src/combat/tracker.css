@@ -714,3 +714,117 @@ table.summary tr.npc .mini {
     padding: 5px 6px;
   }
 }
+
+/* ---------- statuses ---------- */
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  background: var(--raised);
+}
+.status.bad {
+  border-color: var(--enemy);
+  background: var(--enemy-bg);
+}
+.status.good {
+  border-color: var(--hp-high);
+  color: var(--hp-high);
+}
+.status.waiting {
+  border-style: dashed;
+  color: var(--muted);
+}
+.status .x,
+.stepper .x {
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+.stepper .x:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.add-status {
+  font-size: 11px;
+  border: 1px dashed var(--border-strong);
+  background: none;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+.add-status:hover,
+.add-status[aria-expanded='true'] {
+  color: var(--text);
+  border-color: var(--text);
+}
+.picker {
+  border-top: 1px solid var(--border);
+  margin: 0 12px 12px;
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.picker .k {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pchips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip.stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.requests {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.request {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--gold);
+  border-radius: 10px;
+  background: var(--gold-soft);
+}
+.countdown {
+  width: 80px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+.countdown i {
+  display: block;
+  height: 100%;
+  background: var(--gold);
+  transition: width 0.25s linear;
+}
+.hints {
+  margin: 0;
+  padding: 8px 12px 8px 26px;
+  border-radius: 8px;
+  background: var(--gold-soft);
+  font-size: 13px;
+}

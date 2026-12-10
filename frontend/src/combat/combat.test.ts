@@ -4,7 +4,8 @@ import { targetGroups } from './targets'
 import { isDndBeyondLink } from './dndbeyond'
 import { summaryRows, totalsLine } from './fightStats'
 import { describe, expect, it } from 'vitest'
-import type { AttackView, CombatantView, LastTurnView } from '../api/types'
+import type { AttackView, CombatantView, LastTurnView, StatusName } from '../api/types'
+import { attackHints, concentrationHint, helpsToGo, statusDef } from './statuses'
 import { applyHpEdit, numberedNames } from './hpEdit'
 import { describeAttack, initials, totalLine } from './lastTurn'
 
@@ -84,7 +85,7 @@ describe('parseInitiative', () => {
 })
 
 describe('charactersNotInFight', () => {
-  const ch = (id: string, name: string) => ({ id, name, portraitKey: null, ac: 15, hp: 20, maxHp: 20, playerId: null, playerName: null, dndBeyondUrl: null })
+  const ch = (id: string, name: string) => ({ id, name, portraitKey: null, ac: 15, hp: 20, maxHp: 20, playerId: null, playerName: null, dndBeyondUrl: null, exhaustion: 0 })
   it('offers only characters whose id is not already a combatant', () => {
     const view = { combatants: [{ id: 'lyra' }, { id: 'goblin-1' }] } as unknown as Parameters<typeof charactersNotInFight>[1]
     expect(charactersNotInFight([ch('lyra', 'Lyra'), ch('bram', 'Bram')], view).map((c) => c.name)).toEqual(['Bram'])
@@ -121,5 +122,47 @@ describe('fight totals', () => {
   it('orders the summary by damage dealt, then taken, then name', () => {
     const c = (name: string, dealt: number, taken: number) => ({ id: name, name, totals: t(dealt, taken) }) as unknown as CombatantView
     expect(summaryRows([c('Bram', 5, 0), c('Lyra', 34, 3), c('Abe', 5, 0), c('Gob', 5, 9)]).map((x) => x.name)).toEqual(['Lyra', 'Gob', 'Abe', 'Bram'])
+  })
+})
+
+describe('status reminders', () => {
+  const who = (name: string, statuses: [StatusName, number][] = []) =>
+    ({ id: name, name, statuses: statuses.map(([status, level]) => ({ status, label: status, level })) }) as unknown as CombatantView
+
+  it('reminds attackers what their own statuses mean', () => {
+    const hints = attackHints(who('Lyra', [['ADVANTAGE_NEXT_ATTACK', 1], ['POISONED', 1], ['EXHAUSTION', 3]]), undefined)
+    expect(hints).toEqual([
+      'Lyra has advantage on this attack (used up when you log it).',
+      'Lyra is poisoned: disadvantage.',
+      'Lyra has exhaustion 3: disadvantage on attack rolls.',
+    ])
+    expect(attackHints(who('Lyra', [['EXHAUSTION', 2]]), undefined)).toEqual([])
+  })
+
+  it('reminds them what the target’s statuses mean', () => {
+    const hints = attackHints(who('Lyra'), who('Goblin', [['PRONE', 1], ['FLANKED', 1], ['STUNNED', 1]]))
+    expect(hints).toEqual([
+      'Goblin is stunned: attacks against them have advantage.',
+      'Goblin is prone: melee attacks within 5 feet have advantage, ranged attacks disadvantage.',
+      'Goblin is flanked: melee attacks have advantage.',
+    ])
+    expect(attackHints(who('Lyra'), who('Mira', [['UNCONSCIOUS', 1]]))).toContain('A hit on Mira from within 5 feet is a critical hit.')
+  })
+
+  it('gives the concentration save DC: 10 or half the damage, whichever is higher', () => {
+    const mira = who('Mira', [['CONCENTRATING', 1]])
+    expect(concentrationHint(mira, 8)).toContain('DC 10')
+    expect(concentrationHint(mira, 27)).toContain('DC 13')
+    expect(concentrationHint(mira, 0)).toBeNull()
+    expect(concentrationHint(who('Lyra'), 30)).toBeNull()
+  })
+
+  it('knows which changes help: adding a good one, or taking off (or lowering) a bad one', () => {
+    expect(helpsToGo(statusDef('INVISIBLE'), 0, 1)).toBe(true)
+    expect(helpsToGo(statusDef('INVISIBLE'), 1, 0)).toBe(false)
+    expect(helpsToGo(statusDef('POISONED'), 1, 0)).toBe(true)
+    expect(helpsToGo(statusDef('EXHAUSTION'), 3, 2)).toBe(true)
+    expect(helpsToGo(statusDef('EXHAUSTION'), 2, 3)).toBe(false)
+    expect(helpsToGo(statusDef('CONCENTRATING'), 1, 0)).toBe(false)
   })
 })

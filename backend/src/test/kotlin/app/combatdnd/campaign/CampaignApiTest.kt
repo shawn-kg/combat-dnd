@@ -31,7 +31,7 @@ import kotlin.test.assertTrue
  * Campaigns, joining and characters over real HTTP, with each "browser" keeping its own cookies.
  * Needs Postgres, so it only runs with RUN_DB_TESTS=true (CI provides one).
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["combat.join-limit=1000"])
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["combat.join-limit=1000", "combat.status-countdown-ms=400"])
 @ActiveProfiles("dev")
 @EnabledIfEnvironmentVariable(named = "RUN_DB_TESTS", matches = "true")
 class CampaignApiTest(
@@ -372,5 +372,29 @@ class CampaignApiTest(
         ask(sam, "CHARACTER", t.lyra)
         t.dm.post("/api/campaigns/${t.id}/players/$samId/remove")
         assertEquals(0, requests().size())
+    }
+
+    @Test
+    fun `players set their own AC and max HP, and only the DM sets exhaustion between fights`() {
+        val t = Table()
+        val (sam, _) = t.approvedPlayer("Sam")
+        sam.post("/api/campaigns/${t.id}/characters/${t.lyra}/claim")
+        assertEquals(204, sam.call("PATCH", "/api/campaigns/${t.id}/characters/${t.lyra}/stats", """{"ac":17,"maxHp":20}""").statusCode())
+        val lyra = t.dm.read("/api/campaigns/${t.id}").get("characters").first { it.get("id").asString() == t.lyra }
+        assertEquals(listOf(17, 20, 20), listOf(lyra.get("ac").asInt(), lyra.get("maxHp").asInt(), lyra.get("hp").asInt())) // HP came down to the new max
+        assertEquals(400, sam.call("PATCH", "/api/campaigns/${t.id}/characters/${t.lyra}/stats", """{"maxHp":0}""").statusCode())
+        assertEquals(403, sam.call("PATCH", "/api/campaigns/${t.id}/characters/${t.bram}/stats", """{"ac":1}""").statusCode())
+        assertEquals(403, sam.call("PATCH", "/api/campaigns/${t.id}/characters/${t.lyra}/exhaustion", """{"level":0}""").statusCode())
+        assertEquals(400, t.dm.call("PATCH", "/api/campaigns/${t.id}/characters/${t.lyra}/exhaustion", """{"level":7}""").statusCode())
+        assertEquals(204, t.dm.call("PATCH", "/api/campaigns/${t.id}/characters/${t.lyra}/exhaustion", """{"level":3}""").statusCode())
+        assertEquals(3, sam.read("/api/campaigns/${t.id}").get("characters").first { it.get("id").asString() == t.lyra }.get("exhaustion").asInt())
+
+        // An NPC's player changes its stats only if the DM lets them see them.
+        val spy = t.dm.post("/api/campaigns/${t.id}/npcs", """{"name":"Spy","ac":12,"maxHp":10,"pickable":true}""").json().get("id").asString()
+        val (jo, _) = t.approvedPlayer("Jo")
+        jo.post("/api/campaigns/${t.id}/npcs/$spy/claim")
+        assertEquals(403, jo.call("PATCH", "/api/campaigns/${t.id}/npcs/$spy/stats", """{"ac":14}""").statusCode())
+        t.dm.call("PUT", "/api/campaigns/${t.id}/npcs/$spy", """{"name":"Spy","ac":12,"maxHp":10,"pickable":true,"playerSeesStats":true}""")
+        assertEquals(204, jo.call("PATCH", "/api/campaigns/${t.id}/npcs/$spy/stats", """{"ac":14}""").statusCode())
     }
 }

@@ -34,6 +34,8 @@ export interface PlayerNpcDto {
   ac: number | null
   hp: number | null
   maxHp: number | null
+  /** Their own NPC's; 0 otherwise. */
+  exhaustion: number
 }
 
 export interface CharacterDto {
@@ -47,6 +49,8 @@ export interface CharacterDto {
   playerName: string | null
   /** Their D&D Beyond sheet, always https://www.dndbeyond.com/characters/<id>. */
   dndBeyondUrl: string | null
+  /** 0 to 6; carries over between fights. */
+  exhaustion: number
 }
 
 /** The DM's other people: neither party nor monsters. HP carries over like a character's. */
@@ -65,6 +69,8 @@ export interface NpcDto {
   playerSeesStats: boolean
   playerId: string | null
   playerName: string | null
+  /** 0 to 6; carries over between fights. */
+  exhaustion: number
 }
 
 export interface TemplateDto {
